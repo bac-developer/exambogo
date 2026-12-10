@@ -1,0 +1,202 @@
+{
+  "entities": {
+    "Admin": {
+      "title": "Admin",
+      "description": "School administrator account with full Exambogo access.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 200 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "createdAt"]
+    },
+    "Teacher": {
+      "title": "Teacher",
+      "description": "Authenticated teacher profile via Google OAuth.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "email": { "type": "string", "format": "email", "maxLength": 200 },
+        "schoolName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "email", "schoolName", "createdAt", "updatedAt"]
+    },
+    "Student": {
+      "title": "Student",
+      "description": "Elementary school student roster entry keyed by NISN (no PII email/phone).",
+      "type": "object",
+      "properties": {
+        "nisn": { "type": "string", "minLength": 8, "maxLength": 20, "pattern": "^[0-9]{8,20}$" },
+        "nama": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "kelas": { "type": "string", "minLength": 1, "maxLength": 20 },
+        "active": { "type": "boolean" },
+        "teacherId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["nisn", "nama", "kelas", "active", "teacherId", "createdAt", "updatedAt"]
+    },
+    "Exam": {
+      "title": "Exam",
+      "description": "Online examination session definition.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 3, "maxLength": 140 },
+        "subject": { "type": "string", "minLength": 2, "maxLength": 60 },
+        "kelas": { "type": "string", "minLength": 1, "maxLength": 20 },
+        "accessCode": { "type": "string", "minLength": 4, "maxLength": 16, "pattern": "^[A-Z0-9\\-]+$" },
+        "durationMinutes": { "type": "number" },
+        "passingGrade": { "type": "number" },
+        "maxWarnings": { "type": "number" },
+        "status": { "type": "string", "enum": ["draft", "active", "closed"] },
+        "questionCount": { "type": "number" },
+        "teacherId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "teacherName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "title", "subject", "kelas", "accessCode", "durationMinutes", "passingGrade", "maxWarnings", "status", "questionCount", "teacherId", "teacherName", "createdAt", "updatedAt"]
+    },
+    "ExamCode": {
+      "title": "ExamCode",
+      "description": "Direct lookup map from accessCode to examId without exposing collection list.",
+      "type": "object",
+      "properties": {
+        "accessCode": { "type": "string", "minLength": 4, "maxLength": 16, "pattern": "^[A-Z0-9\\-]+$" },
+        "examId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "status": { "type": "string", "enum": ["draft", "active", "closed"] },
+        "teacherId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["accessCode", "examId", "status", "teacherId", "updatedAt"]
+    },
+    "Question": {
+      "title": "Question",
+      "description": "Exam question (multiple choice or essay) with hashed MC answer verification.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "examId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "order": { "type": "number" },
+        "type": { "type": "string", "enum": ["mc", "essay"] },
+        "prompt": { "type": "string", "minLength": 3, "maxLength": 2000 },
+        "options": { "type": "array" },
+        "points": { "type": "number" },
+        "answerHash": { "type": "string", "maxLength": 128 },
+        "rubric": { "type": "string", "maxLength": 500 },
+        "teacherId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "examId", "order", "type", "prompt", "options", "points", "answerHash", "rubric", "teacherId", "createdAt"]
+    },
+    "AnswerKey": {
+      "title": "AnswerKey",
+      "description": "Teacher-only plaintext answer key for question bank editing and item analysis.",
+      "type": "object",
+      "properties": {
+        "questionId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "examId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "correctOption": { "type": "string", "enum": ["A", "B", "C", "D", ""] },
+        "teacherId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" }
+      },
+      "required": ["questionId", "examId", "correctOption", "teacherId"]
+    },
+    "ExamSession": {
+      "title": "ExamSession",
+      "description": "Live proctoring session synced across devices in real time.",
+      "type": "object",
+      "properties": {
+        "sessionId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "examId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "examTitle": { "type": "string", "minLength": 3, "maxLength": 140 },
+        "accessCode": { "type": "string", "minLength": 4, "maxLength": 16, "pattern": "^[A-Z0-9\\-]+$" },
+        "studentNisn": { "type": "string", "minLength": 8, "maxLength": 20, "pattern": "^[0-9]{8,20}$" },
+        "studentName": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "studentKelas": { "type": "string", "minLength": 1, "maxLength": 20 },
+        "teacherId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "status": { "type": "string", "enum": ["in_progress", "flagged", "submitted", "locked"] },
+        "warningsCount": { "type": "number" },
+        "lastViolationReason": { "type": "string", "maxLength": 200 },
+        "answeredCount": { "type": "number" },
+        "totalQuestions": { "type": "number" },
+        "remainingSeconds": { "type": "number" },
+        "startedAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["sessionId", "examId", "examTitle", "accessCode", "studentNisn", "studentName", "studentKelas", "teacherId", "status", "warningsCount", "lastViolationReason", "answeredCount", "totalQuestions", "remainingSeconds", "startedAt", "updatedAt"]
+    },
+    "Submission": {
+      "title": "Submission",
+      "description": "Submitted student exam answers, instant MC grade, and teacher essay scores.",
+      "type": "object",
+      "properties": {
+        "submissionId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "examId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "examTitle": { "type": "string", "minLength": 3, "maxLength": 140 },
+        "subject": { "type": "string", "minLength": 2, "maxLength": 60 },
+        "studentNisn": { "type": "string", "minLength": 8, "maxLength": 20, "pattern": "^[0-9]{8,20}$" },
+        "studentName": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "studentKelas": { "type": "string", "minLength": 1, "maxLength": 20 },
+        "teacherId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "mcAnswers": { "type": "object" },
+        "essayAnswers": { "type": "object" },
+        "essayScores": { "type": "object" },
+        "mcScore": { "type": "number" },
+        "mcMaxScore": { "type": "number" },
+        "essayScore": { "type": "number" },
+        "essayMaxScore": { "type": "number" },
+        "finalScore": { "type": "number" },
+        "gradingStatus": { "type": "string", "enum": ["auto_graded", "needs_essay_review", "completed"] },
+        "warningsCount": { "type": "number" },
+        "violationEvents": { "type": "array" },
+        "durationUsedSeconds": { "type": "number" },
+        "submittedAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["submissionId", "examId", "examTitle", "subject", "studentNisn", "studentName", "studentKelas", "teacherId", "mcAnswers", "essayAnswers", "essayScores", "mcScore", "mcMaxScore", "essayScore", "essayMaxScore", "finalScore", "gradingStatus", "warningsCount", "violationEvents", "durationUsedSeconds", "submittedAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/admins/{uid}": {
+      "schema": { "$ref": "#/entities/Admin" },
+      "description": "School admin accounts."
+    },
+    "/teachers/{uid}": {
+      "schema": { "$ref": "#/entities/Teacher" },
+      "description": "Authenticated teacher profiles (contains PII email)."
+    },
+    "/students/{nisn}": {
+      "schema": { "$ref": "#/entities/Student" },
+      "description": "SD BOPKRI Gondolayu student roster keyed by NISN."
+    },
+    "/exams/{examId}": {
+      "schema": { "$ref": "#/entities/Exam" },
+      "description": "Exam definitions created by teachers."
+    },
+    "/exam_codes/{accessCode}": {
+      "schema": { "$ref": "#/entities/ExamCode" },
+      "description": "Access code lookup map to examId."
+    },
+    "/exams/{examId}/questions/{questionId}": {
+      "schema": { "$ref": "#/entities/Question" },
+      "description": "Exam questions subcollection."
+    },
+    "/exams/{examId}/answer_keys/{questionId}": {
+      "schema": { "$ref": "#/entities/AnswerKey" },
+      "description": "Teacher-only answer keys subcollection."
+    },
+    "/exam_sessions/{sessionId}": {
+      "schema": { "$ref": "#/entities/ExamSession" },
+      "description": "Real-time exam proctor sessions."
+    },
+    "/submissions/{submissionId}": {
+      "schema": { "$ref": "#/entities/Submission" },
+      "description": "Completed exam submissions and grades."
+    }
+  }
+}

@@ -1,0 +1,8 @@
+{
+  "name": "Exambogo — SD BOPKRI Gondolayu",
+  "description": "Aplikasi ujian online aman ramah anak untuk SD BOPKRI Gondolayu dengan pengawas otomatis, bank soal pilihan ganda & essay, login NISN & Google OAuth guru, sinkronisasi real-time Firebase, analitik performa, dan laporan nilai PDF instan.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

@@ -1,0 +1,110 @@
+export type ExamStatus = 'draft' | 'active' | 'closed';
+export type QuestionType = 'mc' | 'essay';
+export type MCOption = 'A' | 'B' | 'C' | 'D';
+export type SessionStatus = 'in_progress' | 'flagged' | 'submitted' | 'locked';
+export type GradingStatus = 'auto_graded' | 'needs_essay_review' | 'completed';
+
+export interface TeacherProfile {
+  uid: string;
+  displayName: string;
+  email: string;
+  schoolName: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface StudentRecord {
+  nisn: string;
+  nama: string;
+  kelas: string;
+  active: boolean;
+  teacherId: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface ExamRecord {
+  id: string;
+  title: string;
+  subject: string;
+  kelas: string;
+  accessCode: string;
+  durationMinutes: number;
+  passingGrade: number;
+  maxWarnings: number;
+  status: ExamStatus;
+  questionCount: number;
+  teacherId: string;
+  teacherName: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface QuestionRecord {
+  id: string;
+  examId: string;
+  order: number;
+  type: QuestionType;
+  prompt: string;
+  options: string[];
+  points: number;
+  answerHash: string;
+  rubric: string;
+  teacherId: string;
+  createdAt?: unknown;
+}
+
+export interface AnswerKeyRecord {
+  questionId: string;
+  examId: string;
+  correctOption: MCOption | '';
+  teacherId: string;
+}
+
+export interface ExamSessionRecord {
+  sessionId: string;
+  examId: string;
+  examTitle: string;
+  accessCode: string;
+  studentNisn: string;
+  studentName: string;
+  studentKelas: string;
+  teacherId: string;
+  status: SessionStatus;
+  warningsCount: number;
+  lastViolationReason: string;
+  answeredCount: number;
+  totalQuestions: number;
+  remainingSeconds: number;
+  startedAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface SubmissionRecord {
+  submissionId: string;
+  examId: string;
+  examTitle: string;
+  subject: string;
+  studentNisn: string;
+  studentName: string;
+  studentKelas: string;
+  teacherId: string;
+  mcAnswers: Record<string, MCOption>;
+  essayAnswers: Record<string, string>;
+  essayScores: Record<string, number>;
+  mcScore: number;
+  mcMaxScore: number;
+  essayScore: number;
+  essayMaxScore: number;
+  finalScore: number;
+  gradingStatus: GradingStatus;
+  warningsCount: number;
+  violationEvents: string[];
+  durationUsedSeconds: number;
+  submittedAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export const SCHOOL_NAME = 'SD BOPKRI Gondolayu';
+export const ADMIN_EMAIL = 'sdbopkri.gondolayu@gmail.com';
+export const OPTION_LETTERS: MCOption[] = ['A', 'B', 'C', 'D'];
