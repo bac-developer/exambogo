@@ -134,10 +134,11 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
 
   const uid = user?.uid;
   const isVerified = Boolean(user?.emailVerified);
+  const teacherReady = Boolean(teacherProfile?.uid);
 
   // Real-time listeners for Teacher Dashboard (synced across devices)
   useEffect(() => {
-    if (!authReady || !uid || !isVerified || !teacherProfile) return;
+    if (!authReady || !uid || !isVerified || !teacherReady) return;
 
     const examsQ = isAdmin
       ? query(collection(db, 'exams'), limit(100))
@@ -148,11 +149,9 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
       (snap) => {
         const list = snap.docs.map((d) => d.data() as ExamRecord);
         setExams(list);
-        if (list.length > 0 && !selectedExamId) {
-          setSelectedExamId(list[0].id);
-        }
-        if (list.length > 0 && !analyticsExamId) {
-          setAnalyticsExamId(list[0].id);
+        if (list.length > 0) {
+          setSelectedExamId((prev) => prev || list[0].id);
+          setAnalyticsExamId((prev) => prev || list[0].id);
         }
       },
       (error) => handleFirestoreError(error, OperationType.LIST, 'exams')
@@ -200,7 +199,7 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
       unsubSessions();
       unsubSubmissions();
     };
-  }, [authReady, uid, isVerified, isAdmin, teacherProfile, selectedExamId, analyticsExamId]);
+  }, [authReady, uid, isVerified, isAdmin, teacherReady]);
 
   // Load questions & answer keys when selectedExamId changes
   useEffect(() => {

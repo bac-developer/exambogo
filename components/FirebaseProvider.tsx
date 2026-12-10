@@ -1,6 +1,13 @@
 'use client';
 
-import React, { createContext, useContext, useEffect, useState, useCallback } from 'react';
+import React, {
+  createContext,
+  useContext,
+  useEffect,
+  useState,
+  useCallback,
+  useRef,
+} from 'react';
 import {
   User,
   onAuthStateChanged,
@@ -32,48 +39,89 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
   const [authLoading, setAuthLoading] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
 
-  const syncTeacherProfile = useCallback(async (firebaseUser: User) => {
-    const teacherPath = `teachers/${firebaseUser.uid}`;
-    const teacherRef = doc(db, 'teachers', firebaseUser.uid);
-    const displayName = (firebaseUser.displayName || firebaseUser.email?.split('@')[0] || 'Guru SD BOPKRI').slice(0, 120);
-    const email = (firebaseUser.email || '').slice(0, 200);
+  const inFlightSyncRef = useRef<Record<string, Promise<void>>>({});
+  const syncedUidRef = useRef<string | null>(null);
 
-    try {
-      const snap = await getDoc(teacherRef);
-      if (!snap.exists()) {
-        const newProfile: TeacherProfile = {
-          uid: firebaseUser.uid,
-          displayName,
-          email,
-          schoolName: SCHOOL_NAME,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        };
-        await setDoc(teacherRef, newProfile);
-        setTeacherProfile({
-          uid: firebaseUser.uid,
-          displayName,
-          email,
-          schoolName: SCHOOL_NAME,
-        });
-      } else {
-        await updateDoc(teacherRef, {
-          displayName,
-          email,
-          schoolName: SCHOOL_NAME,
-          updatedAt: serverTimestamp(),
-        });
-        const existing = snap.data() as TeacherProfile;
-        setTeacherProfile({
-          uid: existing.uid,
-          displayName,
-          email,
-          schoolName: SCHOOL_NAME,
-        });
-      }
-    } catch (error) {
-      handleFirestoreError(error, OperationType.WRITE, teacherPath);
+  const syncTeacherProfile = useCallback(async (firebaseUser: User) => {
+    const uid = firebaseUser.uid;
+    if (syncedUidRef.current === uid) {
+      return;
     }
+    if (uid in inFlightSyncRef.current) {
+      await inFlightSyncRef.current[uid];
+      return;
+    }
+
+    const runSync = async () => {
+      const teacherPath = `teachers/${uid}`;
+      const teacherRef = doc(db, 'teachers', uid);
+      const rawName = (
+        firebaseUser.displayName ||
+        firebaseUser.email?.split('@')[0] ||
+        'Guru SD BOPKRI'
+      ).trim();
+      const displayName = (rawName.length >= 2 ? rawName : 'Guru SD BOPKRI').slice(0, 120);
+      const email = (firebaseUser.email || '').trim().slice(0, 200);
+
+      let exists = false;
+      let existingUid = uid;
+      try {
+        const snap = await getDoc(teacherRef);
+        exists = snap.exists();
+        if (exists) {
+          existingUid = (snap.data() as TeacherProfile).uid || uid;
+        }
+      } catch (error) {
+        handleFirestoreError(error, OperationType.GET, teacherPath);
+      }
+
+      if (!exists) {
+        try {
+          const newProfile: TeacherProfile = {
+            uid,
+            displayName,
+            email,
+            schoolName: SCHOOL_NAME,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          };
+          await setDoc(teacherRef, newProfile);
+          syncedUidRef.current = uid;
+          setTeacherProfile({
+            uid,
+            displayName,
+            email,
+            schoolName: SCHOOL_NAME,
+          });
+        } catch (error) {
+          handleFirestoreError(error, OperationType.CREATE, teacherPath);
+        }
+      } else {
+        try {
+          await updateDoc(teacherRef, {
+            displayName,
+            email,
+            schoolName: SCHOOL_NAME,
+            updatedAt: serverTimestamp(),
+          });
+          syncedUidRef.current = uid;
+          setTeacherProfile({
+            uid: existingUid,
+            displayName,
+            email,
+            schoolName: SCHOOL_NAME,
+          });
+        } catch (error) {
+          handleFirestoreError(error, OperationType.UPDATE, teacherPath);
+        }
+      }
+    };
+
+    const promise = runSync().finally(() => {
+      delete inFlightSyncRef.current[uid];
+    });
+    inFlightSyncRef.current[uid] = promise;
+    await promise;
   }, []);
 
   useEffect(() => {
@@ -86,6 +134,7 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
           console.error(err);
         }
       } else {
+        syncedUidRef.current = null;
         setTeacherProfile(null);
       }
       setAuthReady(true);
@@ -117,6 +166,7 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
   }, [syncTeacherProfile]);
 
   const signOutTeacher = useCallback(async () => {
+    syncedUidRef.current = null;
     await signOut(auth);
     setTeacherProfile(null);
   }, []);

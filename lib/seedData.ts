@@ -1,22 +1,33 @@
-import { doc, serverTimestamp, writeBatch } from 'firebase/firestore';
+import { doc, getDoc, serverTimestamp, writeBatch } from 'firebase/firestore';
 import { db } from './firebase';
 import { hashMcAnswer } from './examUtils';
 import { handleFirestoreError, OperationType } from './firestoreErrors';
 
 /**
- * Seeds exactly 10 documents in a single atomic batch (<= 10 docs rule)
- * so teachers at SD BOPKRI Gondolayu can immediately demonstrate and test:
- * - 3 sample students (NISN: 0123456789, 0123456790, 0123456791)
- * - 1 active exam (MTK6A1) + 1 accessCode lookup doc
- * - 3 questions (2 Pilihan Ganda + 1 Essay) + 2 answer keys
+ * Seeds at most 10 documents in a single atomic batch (<= 10 docs rule)
+ * so any authenticated teacher at SD BOPKRI Gondolayu can test immediately.
  */
 export async function seedSampleSchoolData(
   teacherUid: string,
   teacherName: string
 ): Promise<{ examId: string; accessCode: string; sampleNisns: string[] }> {
-  const examId = 'exam_mtk_6a_bopkri';
-  const accessCode = 'MTK6A1';
-  const sampleStudents = [
+  const suffix = teacherUid.slice(0, 4).toUpperCase().replace(/[^A-Z0-9]/g, 'X');
+  let examId = 'exam_mtk_6a_bopkri';
+  let accessCode = 'MTK6A1';
+
+  // Check if default exam already exists under another teacher
+  try {
+    const existingExam = await getDoc(doc(db, 'exams', examId));
+    if (existingExam.exists() && existingExam.data()?.teacherId !== teacherUid) {
+      examId = `exam_mtk_${teacherUid.slice(0, 8)}`;
+      accessCode = `MTK${suffix}`;
+    }
+  } catch {
+    examId = `exam_mtk_${teacherUid.slice(0, 8)}`;
+    accessCode = `MTK${suffix}`;
+  }
+
+  const candidateStudents = [
     { nisn: '0123456789', nama: 'Kirana Putri Pratama', kelas: '6A' },
     { nisn: '0123456790', nama: 'Bagas Adi Nugroho', kelas: '6A' },
     { nisn: '0123456791', nama: 'Cinta Aurelia Wijaya', kelas: '6B' },
@@ -26,17 +37,28 @@ export async function seedSampleSchoolData(
   const q2Hash = await hashMcAnswer(examId, 'q2', 'C');
 
   const batch = writeBatch(db);
+  const seededNisns: string[] = [];
 
-  for (const stu of sampleStudents) {
-    batch.set(doc(db, 'students', stu.nisn), {
-      nisn: stu.nisn,
-      nama: stu.nama,
-      kelas: stu.kelas,
-      active: true,
-      teacherId: teacherUid,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
+  for (const stu of candidateStudents) {
+    try {
+      const existingStu = await getDoc(doc(db, 'students', stu.nisn));
+      if (!existingStu.exists() || existingStu.data()?.teacherId === teacherUid) {
+        batch.set(doc(db, 'students', stu.nisn), {
+          nisn: stu.nisn,
+          nama: stu.nama,
+          kelas: stu.kelas,
+          active: true,
+          teacherId: teacherUid,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        seededNisns.push(stu.nisn);
+      } else {
+        seededNisns.push(stu.nisn);
+      }
+    } catch {
+      // Student doc belongs to another teacher; skip overwriting
+    }
   }
 
   batch.set(doc(db, 'exams', examId), {
@@ -129,6 +151,6 @@ export async function seedSampleSchoolData(
   return {
     examId,
     accessCode,
-    sampleNisns: sampleStudents.map((s) => s.nisn),
+    sampleNisns: seededNisns,
   };
 }

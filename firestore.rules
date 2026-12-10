@@ -245,7 +245,7 @@ service cloud.firestore {
       allow list: if isVerifiedTeacher() && (isAdmin() || existing().teacherId == request.auth.uid);
       allow create: if isValidAccessCode(accessCode) && isVerifiedTeacher() && isValidExamCode(incoming(), accessCode) &&
         incoming().teacherId == request.auth.uid &&
-        exists(/databases/$(database)/documents/exams/$(incoming().examId));
+        existsAfter(/databases/$(database)/documents/exams/$(incoming().examId));
       allow update: if isValidAccessCode(accessCode) && (isAdmin() || (isVerifiedTeacher() && existing().teacherId == request.auth.uid)) &&
         isValidExamCode(incoming(), accessCode) &&
         incoming().teacherId == existing().teacherId &&
@@ -267,7 +267,7 @@ service cloud.firestore {
         incoming().diff(existing()).affectedKeys().hasOnly(['title', 'subject', 'kelas', 'accessCode', 'durationMinutes', 'passingGrade', 'maxWarnings', 'status', 'questionCount', 'teacherName', 'updatedAt']);
       allow delete: if isValidId(examId) && (isAdmin() || (isVerifiedTeacher() && existing().teacherId == request.auth.uid));
 
-      // Questions Subcollection (Master Gate checks parent exam)
+      // Questions Subcollection (Master Gate checks parent exam, supporting atomic batch creation)
       match /questions/{questionId} {
         allow get: if isValidId(examId) && isValidId(questionId) && (
           get(/databases/$(database)/documents/exams/$(examId)).data.status == 'active' ||
@@ -282,8 +282,8 @@ service cloud.firestore {
         allow create: if isValidId(examId) && isValidId(questionId) &&
           isValidQuestion(incoming(), examId, questionId) &&
           incoming().createdAt == request.time &&
-          exists(/databases/$(database)/documents/exams/$(examId)) &&
-          (isAdmin() || (isVerifiedTeacher() && get(/databases/$(database)/documents/exams/$(examId)).data.teacherId == request.auth.uid && incoming().teacherId == request.auth.uid));
+          existsAfter(/databases/$(database)/documents/exams/$(examId)) &&
+          (isAdmin() || (isVerifiedTeacher() && getAfter(/databases/$(database)/documents/exams/$(examId)).data.teacherId == request.auth.uid && incoming().teacherId == request.auth.uid));
         allow update: if isValidId(examId) && isValidId(questionId) &&
           isValidQuestion(incoming(), examId, questionId) &&
           incoming().id == existing().id &&
@@ -304,8 +304,8 @@ service cloud.firestore {
           (isAdmin() || (isVerifiedTeacher() && get(/databases/$(database)/documents/exams/$(examId)).data.teacherId == request.auth.uid));
         allow create: if isValidId(examId) && isValidId(questionId) &&
           isValidAnswerKey(incoming(), examId, questionId) &&
-          exists(/databases/$(database)/documents/exams/$(examId)) &&
-          (isAdmin() || (isVerifiedTeacher() && get(/databases/$(database)/documents/exams/$(examId)).data.teacherId == request.auth.uid && incoming().teacherId == request.auth.uid));
+          existsAfter(/databases/$(database)/documents/exams/$(examId)) &&
+          (isAdmin() || (isVerifiedTeacher() && getAfter(/databases/$(database)/documents/exams/$(examId)).data.teacherId == request.auth.uid && incoming().teacherId == request.auth.uid));
         allow update: if isValidId(examId) && isValidId(questionId) &&
           isValidAnswerKey(incoming(), examId, questionId) &&
           incoming().questionId == existing().questionId &&
