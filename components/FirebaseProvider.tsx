@@ -26,6 +26,7 @@ interface FirebaseContextValue {
   authReady: boolean;
   authLoading: boolean;
   authError: string | null;
+  clearAuthError: () => void;
   signInTeacherWithGoogle: () => Promise<boolean>;
   signOutTeacher: () => Promise<void>;
 }
@@ -156,7 +157,16 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
       return true;
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Gagal masuk dengan Google.';
-      if (!msg.includes('popup-closed-by-user')) {
+      if (msg.includes('auth/unauthorized-domain')) {
+        const host = typeof window !== 'undefined' ? window.location.hostname : 'domain ini';
+        setAuthError(
+          `Domain "${host}" belum terdaftar di Firebase Authorized Domains. Tambahkan "${host}" di Firebase Console -> Authentication -> Settings -> Authorized domains.`
+        );
+      } else if (msg.includes('auth/popup-blocked')) {
+        setAuthError(
+          'Popup login Google diblokir browser. Izinkan popup untuk situs ini lalu coba lagi.'
+        );
+      } else if (!msg.includes('popup-closed-by-user')) {
         setAuthError('Login Google dibatalkan atau gagal. Silakan coba lagi.');
       }
       return false;
@@ -169,6 +179,10 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
     syncedUidRef.current = null;
     await signOut(auth);
     setTeacherProfile(null);
+  }, []);
+
+  const clearAuthError = useCallback(() => {
+    setAuthError(null);
   }, []);
 
   const isAdmin = Boolean(
@@ -184,6 +198,7 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
         authReady,
         authLoading,
         authError,
+        clearAuthError,
         signInTeacherWithGoogle,
         signOutTeacher,
       }}

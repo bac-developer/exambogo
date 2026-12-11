@@ -2,10 +2,12 @@
 
 import React, { useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
+import { AlertTriangle, X } from 'lucide-react';
 import { Navbar, ActivePortalView } from '@/components/Navbar';
 import { PortalHome } from '@/components/PortalHome';
 import { StudentExamPortal } from '@/components/StudentExamPortal';
 import { TeacherDashboard } from '@/components/TeacherDashboard';
+import { useFirebase } from '@/components/FirebaseProvider';
 import { SCHOOL_NAME } from '@/lib/types';
 
 export default function HomePage() {
@@ -13,6 +15,7 @@ export default function HomePage() {
   const [examInProgress, setExamInProgress] = useState(false);
   const [prefillNisn, setPrefillNisn] = useState('');
   const [prefillCode, setPrefillCode] = useState('');
+  const { authError, clearAuthError } = useFirebase();
 
   const handleNavigate = (view: ActivePortalView, sectionId?: string) => {
     if (examInProgress) return;
@@ -40,6 +43,25 @@ export default function HomePage() {
         onNavigate={handleNavigate}
         disableNavigation={examInProgress}
       />
+
+      {authError && activeView !== 'teacher' && (
+        <div className="max-w-7xl w-full mx-auto px-6 pt-4">
+          <div className="p-4 rounded-xl bg-red-50 border border-red-200 text-sm text-red-700 flex items-start justify-between gap-3">
+            <div className="flex items-start gap-2.5">
+              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>{authError}</span>
+            </div>
+            <button
+              type="button"
+              onClick={clearAuthError}
+              className="text-red-600 hover:text-red-800 cursor-pointer"
+              aria-label="Tutup peringatan login"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+      )}
 
       <main className="flex-1">
         <AnimatePresence mode="wait">

@@ -19,8 +19,22 @@ const nextConfig: NextConfig = {
       },
     ],
   },
-  output: 'standalone',
+  // Use standalone output for Cloud Run, default Next.js output on Vercel
+  output: process.env.VERCEL ? undefined : 'standalone',
   transpilePackages: ['motion'],
+  async headers() {
+    return [
+      {
+        source: '/(.*)',
+        headers: [
+          {
+            key: 'Cross-Origin-Opener-Policy',
+            value: 'same-origin-allow-popups',
+          },
+        ],
+      },
+    ];
+  },
   webpack: (config, {dev}) => {
     // HMR is disabled in AI Studio via DISABLE_HMR env var.
     // Do not modify—file watching is disabled to prevent flickering during agent edits.
