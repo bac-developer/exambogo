@@ -3,12 +3,15 @@ export type QuestionType = 'mc' | 'essay';
 export type MCOption = 'A' | 'B' | 'C' | 'D';
 export type SessionStatus = 'in_progress' | 'flagged' | 'submitted' | 'locked';
 export type GradingStatus = 'auto_graded' | 'needs_essay_review' | 'completed';
+export type TeacherApprovalStatus = 'pending' | 'approved' | 'rejected';
 
 export interface TeacherProfile {
   uid: string;
   displayName: string;
   email: string;
   schoolName: string;
+  approvalStatus: TeacherApprovalStatus;
+  reviewedBy: string;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -23,6 +26,21 @@ export interface StudentRecord {
   updatedAt?: unknown;
 }
 
+export interface QuestionRecord {
+  id: string;
+  examId: string;
+  order: number;
+  type: QuestionType;
+  prompt: string;
+  imageUrl?: string;
+  options: string[];
+  points: number;
+  answerHash: string;
+  rubric: string;
+  teacherId: string;
+  createdAt?: unknown;
+}
+
 export interface ExamRecord {
   id: string;
   title: string;
@@ -34,24 +52,11 @@ export interface ExamRecord {
   maxWarnings: number;
   status: ExamStatus;
   questionCount: number;
+  questions?: QuestionRecord[];
   teacherId: string;
   teacherName: string;
   createdAt?: unknown;
   updatedAt?: unknown;
-}
-
-export interface QuestionRecord {
-  id: string;
-  examId: string;
-  order: number;
-  type: QuestionType;
-  prompt: string;
-  options: string[];
-  points: number;
-  answerHash: string;
-  rubric: string;
-  teacherId: string;
-  createdAt?: unknown;
 }
 
 export interface AnswerKeyRecord {
@@ -76,6 +81,8 @@ export interface ExamSessionRecord {
   answeredCount: number;
   totalQuestions: number;
   remainingSeconds: number;
+  mcAnswers?: Record<string, MCOption>;
+  essayAnswers?: Record<string, string>;
   startedAt?: unknown;
   updatedAt?: unknown;
 }

@@ -47,7 +47,12 @@ service cloud.firestore {
     }
 
     function isVerifiedTeacher() {
-      return isAdmin() || (isVerifiedUser() && exists(/databases/$(database)/documents/teachers/$(request.auth.uid)));
+      return isAdmin() || (
+        isVerifiedUser() &&
+        exists(/databases/$(database)/documents/teachers/$(request.auth.uid)) &&
+        'approvalStatus' in get(/databases/$(database)/documents/teachers/$(request.auth.uid)).data &&
+        get(/databases/$(database)/documents/teachers/$(request.auth.uid)).data.approvalStatus == 'approved'
+      );
     }
 
     // 3. Validation Blueprints
@@ -61,13 +66,15 @@ service cloud.firestore {
     }
 
     function isValidTeacher(data, uid) {
-      return data.keys().hasAll(['uid', 'displayName', 'email', 'schoolName', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['uid', 'displayName', 'email', 'schoolName', 'createdAt', 'updatedAt']) &&
+      return data.keys().hasAll(['uid', 'displayName', 'email', 'schoolName', 'approvalStatus', 'reviewedBy', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'displayName', 'email', 'schoolName', 'approvalStatus', 'reviewedBy', 'createdAt', 'updatedAt']) &&
         isValidId(data.uid) &&
         data.uid == uid &&
         data.displayName is string && data.displayName.size() >= 2 && data.displayName.size() <= 120 &&
         data.email is string && data.email.size() >= 5 && data.email.size() <= 200 &&
         data.schoolName is string && data.schoolName.size() >= 2 && data.schoolName.size() <= 120 &&
+        data.approvalStatus in ['pending', 'approved', 'rejected'] &&
+        data.reviewedBy is string && data.reviewedBy.size() <= 128 &&
         data.createdAt is timestamp &&
         data.updatedAt == request.time;
     }
@@ -86,8 +93,8 @@ service cloud.firestore {
     }
 
     function isValidExam(data, examId) {
-      return data.keys().hasAll(['id', 'title', 'subject', 'kelas', 'accessCode', 'durationMinutes', 'passingGrade', 'maxWarnings', 'status', 'questionCount', 'teacherId', 'teacherName', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['id', 'title', 'subject', 'kelas', 'accessCode', 'durationMinutes', 'passingGrade', 'maxWarnings', 'status', 'questionCount', 'teacherId', 'teacherName', 'createdAt', 'updatedAt']) &&
+      return data.keys().hasAll(['id', 'title', 'subject', 'kelas', 'accessCode', 'durationMinutes', 'passingGrade', 'maxWarnings', 'status', 'questionCount', 'questions', 'teacherId', 'teacherName', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'title', 'subject', 'kelas', 'accessCode', 'durationMinutes', 'passingGrade', 'maxWarnings', 'status', 'questionCount', 'questions', 'teacherId', 'teacherName', 'createdAt', 'updatedAt']) &&
         isValidId(data.id) &&
         data.id == examId &&
         data.title is string && data.title.size() >= 3 && data.title.size() <= 140 &&
@@ -99,6 +106,8 @@ service cloud.firestore {
         data.maxWarnings is number && data.maxWarnings >= 1 && data.maxWarnings <= 10 &&
         data.status in ['draft', 'active', 'closed'] &&
         data.questionCount is number && data.questionCount >= 0 && data.questionCount <= 200 &&
+        data.questions is list && data.questions.size() <= 100 &&
+        (data.questions.size() == 0 || (data.questions[0] is map && data.questions[0].id is string)) &&
         isValidId(data.teacherId) &&
         data.teacherName is string && data.teacherName.size() >= 2 && data.teacherName.size() <= 120 &&
         data.createdAt is timestamp &&
@@ -118,7 +127,7 @@ service cloud.firestore {
 
     function isValidQuestion(data, examId, questionId) {
       return data.keys().hasAll(['id', 'examId', 'order', 'type', 'prompt', 'options', 'points', 'answerHash', 'rubric', 'teacherId', 'createdAt']) &&
-        data.keys().hasOnly(['id', 'examId', 'order', 'type', 'prompt', 'options', 'points', 'answerHash', 'rubric', 'teacherId', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'examId', 'order', 'type', 'prompt', 'imageUrl', 'options', 'points', 'answerHash', 'rubric', 'teacherId', 'createdAt']) &&
         isValidId(data.id) &&
         data.id == questionId &&
         isValidId(data.examId) &&
@@ -126,6 +135,7 @@ service cloud.firestore {
         data.order is number && data.order >= 1 && data.order <= 200 &&
         data.type in ['mc', 'essay'] &&
         data.prompt is string && data.prompt.size() >= 3 && data.prompt.size() <= 2000 &&
+        (!('imageUrl' in data) || (data.imageUrl is string && data.imageUrl.size() <= 500 && (data.imageUrl == '' || data.imageUrl.matches('^https://.*') || data.imageUrl.matches('^/.*')))) &&
         data.options is list && data.options.size() <= 5 &&
         (data.type == 'essay' || (data.options.size() >= 2 && data.options[0] is string)) &&
         data.points is number && data.points >= 1 && data.points <= 100 &&
@@ -148,7 +158,7 @@ service cloud.firestore {
 
     function isValidExamSession(data, sessionId) {
       return data.keys().hasAll(['sessionId', 'examId', 'examTitle', 'accessCode', 'studentNisn', 'studentName', 'studentKelas', 'teacherId', 'status', 'warningsCount', 'lastViolationReason', 'answeredCount', 'totalQuestions', 'remainingSeconds', 'startedAt', 'updatedAt']) &&
-        data.keys().hasOnly(['sessionId', 'examId', 'examTitle', 'accessCode', 'studentNisn', 'studentName', 'studentKelas', 'teacherId', 'status', 'warningsCount', 'lastViolationReason', 'answeredCount', 'totalQuestions', 'remainingSeconds', 'startedAt', 'updatedAt']) &&
+        data.keys().hasOnly(['sessionId', 'examId', 'examTitle', 'accessCode', 'studentNisn', 'studentName', 'studentKelas', 'teacherId', 'status', 'warningsCount', 'lastViolationReason', 'answeredCount', 'totalQuestions', 'remainingSeconds', 'mcAnswers', 'essayAnswers', 'startedAt', 'updatedAt']) &&
         isValidId(data.sessionId) &&
         data.sessionId == sessionId &&
         sessionId == (data.examId + '__' + data.studentNisn) &&
@@ -165,6 +175,8 @@ service cloud.firestore {
         data.answeredCount is number && data.answeredCount >= 0 && data.answeredCount <= 200 &&
         data.totalQuestions is number && data.totalQuestions >= 0 && data.totalQuestions <= 200 &&
         data.remainingSeconds is number && data.remainingSeconds >= 0 && data.remainingSeconds <= 86400 &&
+        (!('mcAnswers' in data) || data.mcAnswers is map) &&
+        (!('essayAnswers' in data) || data.essayAnswers is map) &&
         data.startedAt is timestamp &&
         data.updatedAt == request.time;
     }
@@ -206,21 +218,43 @@ service cloud.firestore {
 
     // Admins
     match /admins/{uid} {
-      allow get: if isValidId(uid) && isAdmin();
+      allow get: if isValidId(uid) && (isOwner(uid) || isAdmin());
       allow list: if isAdmin();
       allow create: if isValidId(uid) && isAdmin() && isValidAdmin(incoming(), uid);
       allow delete: if isValidId(uid) && isAdmin();
     }
 
-    // Teachers (PII isolated to owner or admin)
+    // Teachers (PII isolated to owner or admin; Google login/register requires admin approval)
     match /teachers/{uid} {
       allow get: if isValidId(uid) && (isOwner(uid) || isAdmin());
       allow list: if isAdmin();
-      allow create: if isValidId(uid) && isOwner(uid) && isValidTeacher(incoming(), uid) && incoming().createdAt == request.time;
-      allow update: if isValidId(uid) && (isOwner(uid) || isAdmin()) && isValidTeacher(incoming(), uid) &&
+      allow create: if isValidId(uid) && isValidTeacher(incoming(), uid) && incoming().createdAt == request.time && (
+        (isOwner(uid) && incoming().approvalStatus == 'pending' && incoming().reviewedBy == '') ||
+        isAdmin()
+      );
+      allow update: if isValidId(uid) && isValidTeacher(incoming(), uid) &&
         incoming().uid == existing().uid &&
-        incoming().createdAt == existing().createdAt &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'schoolName', 'updatedAt']);
+        incoming().createdAt == existing().createdAt && (
+          (
+            isAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'schoolName', 'approvalStatus', 'reviewedBy', 'updatedAt'])
+          ) || (
+            isOwner(uid) &&
+            (
+              (
+                'approvalStatus' in existing() &&
+                incoming().approvalStatus == existing().approvalStatus &&
+                incoming().reviewedBy == existing().reviewedBy &&
+                incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'schoolName', 'updatedAt'])
+              ) || (
+                !('approvalStatus' in existing()) &&
+                incoming().approvalStatus == 'pending' &&
+                incoming().reviewedBy == '' &&
+                incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'schoolName', 'approvalStatus', 'reviewedBy', 'updatedAt'])
+              )
+            )
+          )
+        );
       allow delete: if isValidId(uid) && isAdmin();
     }
 
@@ -264,7 +298,7 @@ service cloud.firestore {
         incoming().id == existing().id &&
         incoming().teacherId == existing().teacherId &&
         incoming().createdAt == existing().createdAt &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['title', 'subject', 'kelas', 'accessCode', 'durationMinutes', 'passingGrade', 'maxWarnings', 'status', 'questionCount', 'teacherName', 'updatedAt']);
+        incoming().diff(existing()).affectedKeys().hasOnly(['title', 'subject', 'kelas', 'accessCode', 'durationMinutes', 'passingGrade', 'maxWarnings', 'status', 'questionCount', 'questions', 'teacherName', 'updatedAt']);
       allow delete: if isValidId(examId) && (isAdmin() || (isVerifiedTeacher() && existing().teacherId == request.auth.uid));
 
       // Questions Subcollection (Master Gate checks parent exam, supporting atomic batch creation)
@@ -291,7 +325,7 @@ service cloud.firestore {
           incoming().teacherId == existing().teacherId &&
           incoming().createdAt == existing().createdAt &&
           (isAdmin() || (isVerifiedTeacher() && get(/databases/$(database)/documents/exams/$(examId)).data.teacherId == request.auth.uid)) &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['order', 'type', 'prompt', 'options', 'points', 'answerHash', 'rubric']);
+          incoming().diff(existing()).affectedKeys().hasOnly(['order', 'type', 'prompt', 'imageUrl', 'options', 'points', 'answerHash', 'rubric']);
         allow delete: if isValidId(examId) && isValidId(questionId) &&
           (isAdmin() || (isVerifiedTeacher() && get(/databases/$(database)/documents/exams/$(examId)).data.teacherId == request.auth.uid));
       }
@@ -351,7 +385,7 @@ service cloud.firestore {
           incoming().teacherId == existing().teacherId &&
           incoming().startedAt == existing().startedAt &&
           incoming().warningsCount >= existing().warningsCount &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'warningsCount', 'lastViolationReason', 'answeredCount', 'remainingSeconds', 'updatedAt'])
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'warningsCount', 'lastViolationReason', 'answeredCount', 'remainingSeconds', 'mcAnswers', 'essayAnswers', 'updatedAt'])
         )
       );
       allow delete: if isValidId(sessionId) && (isAdmin() || (isVerifiedTeacher() && existing().teacherId == request.auth.uid));

@@ -105,4 +105,22 @@ export const dirtyDozenSecurityCases = [
     payload: { title: 'Hijacked Exam' },
     expected: 'PERMISSION_DENIED',
   },
+  {
+    id: 13,
+    name: 'Teacher Self-Approval Escalation on Registration',
+    auth: { uid: 'new-teacher', token: { email: 'baru@example.com', email_verified: true } },
+    operation: 'create',
+    path: '/teachers/new-teacher',
+    payload: { uid: 'new-teacher', approvalStatus: 'approved', reviewedBy: 'self' },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    id: 14,
+    name: 'Pending Teacher Exam Creation Bypass',
+    auth: { uid: 'pending-teacher', token: { email: 'pending@example.com', email_verified: true } },
+    operation: 'create',
+    path: '/exams/exam-pending-bypass',
+    payload: { id: 'exam-pending-bypass', teacherId: 'pending-teacher' },
+    expected: 'PERMISSION_DENIED',
+  },
 ] as const;

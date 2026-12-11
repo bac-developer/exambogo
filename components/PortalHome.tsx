@@ -35,6 +35,7 @@ export function PortalHome({ onOpenStudent, onOpenTeacher }: PortalHomeProps) {
                     alt="Lambang SD BOPKRI Gondolayu"
                     width={40}
                     height={40}
+                    unoptimized
                     referrerPolicy="no-referrer"
                     className="w-full h-full object-cover"
                   />
@@ -82,6 +83,7 @@ export function PortalHome({ onOpenStudent, onOpenTeacher }: PortalHomeProps) {
               alt="Siswa SD BOPKRI Gondolayu mengerjakan ujian menggunakan tablet di ruang kelas"
               fill
               priority
+              unoptimized
               referrerPolicy="no-referrer"
               className="object-cover"
             />
@@ -165,8 +167,8 @@ export function PortalHome({ onOpenStudent, onOpenTeacher }: PortalHomeProps) {
             </h2>
             <ol className="space-y-3 text-sm text-slate-600 leading-relaxed">
               <li>
-                <span className="font-semibold text-slate-900">01. Login Google OAuth:</span>{' '}
-                Akses aman menggunakan akun Google resmi sekolah untuk mengelola ujian dan daftar NISN siswa.
+                <span className="font-semibold text-slate-900">01. Login Google OAuth &amp; Verifikasi Admin:</span>{' '}
+                Akses aman menggunakan akun Google resmi sekolah yang telah disetujui Admin untuk mengelola ujian dan daftar NISN siswa.
               </li>
               <li>
                 <span className="font-semibold text-slate-900">02. Monitor Progres &amp; Pengawas:</span>{' '}

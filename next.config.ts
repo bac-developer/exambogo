@@ -8,8 +8,9 @@ const nextConfig: NextConfig = {
   typescript: {
     ignoreBuildErrors: false,
   },
-  // Allow access to remote image placeholder.
+  // Disable Vercel image optimization requests to preserve Free Tier quota
   images: {
+    unoptimized: true,
     remotePatterns: [
       {
         protocol: 'https',

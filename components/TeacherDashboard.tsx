@@ -1,22 +1,26 @@
 'use client';
 
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Activity,
   BarChart3,
   BookOpen,
   CheckCircle2,
+  Clock,
   Database,
   FileDown,
   FileText,
   Lock,
   LogIn,
   Plus,
+  RefreshCw,
   Search,
   ShieldAlert,
   ShieldCheck,
   Trash2,
   Unlock,
+  UserCheck,
+  UserX,
   Users,
   X,
 } from 'lucide-react';
@@ -26,11 +30,11 @@ import {
   doc,
   getDocs,
   limit,
-  onSnapshot,
   orderBy,
   query,
   serverTimestamp,
   setDoc,
+  Timestamp,
   updateDoc,
   where,
   writeBatch,
@@ -39,6 +43,7 @@ import { db } from '@/lib/firebase';
 import { useFirebase } from './FirebaseProvider';
 import { handleFirestoreError, OperationType } from '@/lib/firestoreErrors';
 import {
+  ADMIN_EMAIL,
   AnswerKeyRecord,
   ExamRecord,
   ExamSessionRecord,
@@ -50,21 +55,32 @@ import {
   SCHOOL_NAME,
   StudentRecord,
   SubmissionRecord,
+  TeacherApprovalStatus,
+  TeacherProfile,
 } from '@/lib/types';
 import {
   computeFinalScore,
+  downloadAllGradesRecapPdf,
   downloadClassAnalyticsPdf,
   downloadStudentReportPdf,
   formatTimer,
+  GeneratedPdfResult,
   hashMcAnswer,
+  isSafeImageUrl,
+  preloadCrestImage,
 } from '@/lib/examUtils';
 import { seedSampleSchoolData } from '@/lib/seedData';
+import { PdfPreviewModal } from './PdfPreviewModal';
 import crestImg from '@/src/assets/images/badge_bopkri_crest_1796906658807.jpg';
 
-type TeacherTab = 'monitor' | 'exams' | 'students' | 'grades' | 'analytics';
+type TeacherTab = 'monitor' | 'exams' | 'students' | 'grades' | 'analytics' | 'approvals';
 
 interface TeacherDashboardProps {
   onQuickTestStudent?: (nisn: string, accessCode: string) => void;
+}
+
+function sortQuestions(list: QuestionRecord[]): QuestionRecord[] {
+  return list.slice().sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
 }
 
 export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) {
@@ -75,6 +91,7 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
     authReady,
     authLoading,
     authError,
+    authNotice,
     signInTeacherWithGoogle,
   } = useFirebase();
 
@@ -84,9 +101,13 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
   const [students, setStudents] = useState<StudentRecord[]>([]);
   const [sessions, setSessions] = useState<ExamSessionRecord[]>([]);
   const [submissions, setSubmissions] = useState<SubmissionRecord[]>([]);
+  const [teachersList, setTeachersList] = useState<TeacherProfile[]>([]);
 
+  const [refreshingData, setRefreshingData] = useState(false);
   const [seeding, setSeeding] = useState(false);
   const [seedMessage, setSeedMessage] = useState<string | null>(null);
+  const [pdfPreview, setPdfPreview] = useState<GeneratedPdfResult | null>(null);
+  const [pdfError, setPdfError] = useState<string | null>(null);
 
   // Selected Exam for Question Bank editing
   const [selectedExamId, setSelectedExamId] = useState<string>('');
@@ -106,6 +127,7 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
   // Add Question Form
   const [qType, setQType] = useState<QuestionType>('mc');
   const [qPrompt, setQPrompt] = useState('');
+  const [qImageUrl, setQImageUrl] = useState('');
   const [qOptA, setQOptA] = useState('');
   const [qOptB, setQOptB] = useState('');
   const [qOptC, setQOptC] = useState('');
@@ -113,6 +135,7 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
   const [qCorrect, setQCorrect] = useState<MCOption>('A');
   const [qPoints, setQPoints] = useState(20);
   const [qRubric, setQRubric] = useState('');
+  const [questionError, setQuestionError] = useState<string | null>(null);
   const [savingQuestion, setSavingQuestion] = useState(false);
 
   // Add Student Form
@@ -132,117 +155,137 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
   // Analytics Filter
   const [analyticsExamId, setAnalyticsExamId] = useState<string>('');
 
+  // Teacher Approval Action Busy UID
+  const [busyTeacherUid, setBusyTeacherUid] = useState<string | null>(null);
+
   const uid = user?.uid;
   const isVerified = Boolean(user?.emailVerified);
-  const teacherReady = Boolean(teacherProfile?.uid);
+  const isApprovedTeacher = Boolean(
+    teacherProfile?.uid &&
+      (isAdmin || teacherProfile.approvalStatus === 'approved')
+  );
 
-  // Real-time listeners for Teacher Dashboard (synced across devices)
   useEffect(() => {
-    if (!authReady || !uid || !isVerified || !teacherReady) return;
+    preloadCrestImage(crestImg.src);
+  }, []);
+
+  // Client-side data fetch (getDocs only, zero onSnapshot & zero Vercel API routes)
+  const fetchDashboardData = useCallback(async () => {
+    if (!authReady || !uid || !isVerified || !isApprovedTeacher) return;
 
     const examsQ = isAdmin
       ? query(collection(db, 'exams'), limit(100))
       : query(collection(db, 'exams'), where('teacherId', '==', uid), limit(100));
 
-    const unsubExams = onSnapshot(
-      examsQ,
-      (snap) => {
-        const list = snap.docs.map((d) => d.data() as ExamRecord);
-        setExams(list);
-        if (list.length > 0) {
-          setSelectedExamId((prev) => prev || list[0].id);
-          setAnalyticsExamId((prev) => prev || list[0].id);
-        }
-      },
-      (error) => handleFirestoreError(error, OperationType.LIST, 'exams')
-    );
-
     const studentsQ = isAdmin
       ? query(collection(db, 'students'), limit(200))
       : query(collection(db, 'students'), where('teacherId', '==', uid), limit(200));
-
-    const unsubStudents = onSnapshot(
-      studentsQ,
-      (snap) => {
-        setStudents(snap.docs.map((d) => d.data() as StudentRecord));
-      },
-      (error) => handleFirestoreError(error, OperationType.LIST, 'students')
-    );
 
     const sessionsQ = isAdmin
       ? query(collection(db, 'exam_sessions'), limit(150))
       : query(collection(db, 'exam_sessions'), where('teacherId', '==', uid), limit(150));
 
-    const unsubSessions = onSnapshot(
-      sessionsQ,
-      (snap) => {
-        setSessions(snap.docs.map((d) => d.data() as ExamSessionRecord));
-      },
-      (error) => handleFirestoreError(error, OperationType.LIST, 'exam_sessions')
-    );
-
     const submissionsQ = isAdmin
       ? query(collection(db, 'submissions'), limit(200))
       : query(collection(db, 'submissions'), where('teacherId', '==', uid), limit(200));
 
-    const unsubSubmissions = onSnapshot(
-      submissionsQ,
-      (snap) => {
-        setSubmissions(snap.docs.map((d) => d.data() as SubmissionRecord));
-      },
-      (error) => handleFirestoreError(error, OperationType.LIST, 'submissions')
-    );
+    try {
+      const [examsSnap, studentsSnap, sessionsSnap, submissionsSnap] = await Promise.all([
+        getDocs(examsQ),
+        getDocs(studentsQ),
+        getDocs(sessionsQ),
+        getDocs(submissionsQ),
+      ]);
 
-    return () => {
-      unsubExams();
-      unsubStudents();
-      unsubSessions();
-      unsubSubmissions();
-    };
-  }, [authReady, uid, isVerified, isAdmin, teacherReady]);
+      const examsList = examsSnap.docs.map((d) => d.data() as ExamRecord);
+      setExams(examsList);
+      if (examsList.length > 0) {
+        setSelectedExamId((prev) => prev || examsList[0].id);
+        setAnalyticsExamId((prev) => prev || examsList[0].id);
+      }
 
-  // Load questions & answer keys when selectedExamId changes
+      setStudents(studentsSnap.docs.map((d) => d.data() as StudentRecord));
+      setSessions(sessionsSnap.docs.map((d) => d.data() as ExamSessionRecord));
+      setSubmissions(submissionsSnap.docs.map((d) => d.data() as SubmissionRecord));
+
+      if (isAdmin) {
+        const teachersSnap = await getDocs(query(collection(db, 'teachers'), limit(100)));
+        setTeachersList(teachersSnap.docs.map((d) => d.data() as TeacherProfile));
+      }
+    } catch (error) {
+      handleFirestoreError(error, OperationType.LIST, 'teacher_dashboard');
+    }
+  }, [authReady, uid, isVerified, isAdmin, isApprovedTeacher]);
+
+  const handleManualRefresh = async () => {
+    setRefreshingData(true);
+    try {
+      await fetchDashboardData();
+    } finally {
+      setRefreshingData(false);
+    }
+  };
+
   useEffect(() => {
-    if (!authReady || !uid || !isVerified || !selectedExamId) {
+    if (!authReady || !uid || !isVerified || !isApprovedTeacher) return;
+    const timer = window.setTimeout(() => {
+      void fetchDashboardData();
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [authReady, uid, isVerified, isApprovedTeacher, fetchDashboardData]);
+
+  // Load questions & answer keys when selectedExamId changes (prefers embedded exams/{examId}.questions)
+  useEffect(() => {
+    if (!authReady || !uid || !isVerified || !isApprovedTeacher || !selectedExamId) {
       return;
     }
 
-    const qRef = query(
-      collection(db, 'exams', selectedExamId, 'questions'),
-      orderBy('order', 'asc'),
-      limit(100)
-    );
-    const unsubQ = onSnapshot(
-      qRef,
-      (snap) => {
-        setExamQuestions(snap.docs.map((d) => d.data() as QuestionRecord));
-      },
-      (error) =>
-        handleFirestoreError(error, OperationType.LIST, `exams/${selectedExamId}/questions`)
-    );
+    let cancelled = false;
+    const targetExam = exams.find((e) => e.id === selectedExamId);
 
-    const kRef = query(collection(db, 'exams', selectedExamId, 'answer_keys'), limit(100));
-    const unsubK = onSnapshot(
-      kRef,
-      (snap) => {
+    const loadDetails = async () => {
+      try {
+        let loadedQ: QuestionRecord[] = [];
+        if (targetExam && Array.isArray(targetExam.questions) && targetExam.questions.length > 0) {
+          loadedQ = sortQuestions(targetExam.questions);
+        } else {
+          const qSnap = await getDocs(
+            query(
+              collection(db, 'exams', selectedExamId, 'questions'),
+              orderBy('order', 'asc'),
+              limit(100)
+            )
+          );
+          loadedQ = sortQuestions(qSnap.docs.map((d) => d.data() as QuestionRecord));
+        }
+
+        const kSnap = await getDocs(
+          query(collection(db, 'exams', selectedExamId, 'answer_keys'), limit(100))
+        );
         const map: Record<string, MCOption> = {};
-        for (const docSnap of snap.docs) {
+        for (const docSnap of kSnap.docs) {
           const data = docSnap.data() as AnswerKeyRecord;
           if (data.correctOption) {
             map[data.questionId] = data.correctOption;
           }
         }
-        setAnswerKeys(map);
-      },
-      (error) =>
-        handleFirestoreError(error, OperationType.LIST, `exams/${selectedExamId}/answer_keys`)
-    );
 
-    return () => {
-      unsubQ();
-      unsubK();
+        if (!cancelled) {
+          setExamQuestions(loadedQ);
+          setAnswerKeys(map);
+        }
+      } catch (error) {
+        if (!cancelled) {
+          handleFirestoreError(error, OperationType.LIST, `exams/${selectedExamId}/questions`);
+        }
+      }
     };
-  }, [authReady, uid, isVerified, selectedExamId]);
+
+    void loadDetails();
+    return () => {
+      cancelled = true;
+    };
+  }, [authReady, uid, isVerified, isApprovedTeacher, selectedExamId, exams]);
 
   const handleSeedSample = async () => {
     if (!user || seeding) return;
@@ -255,6 +298,7 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
       );
       setSelectedExamId(res.examId);
       setAnalyticsExamId(res.examId);
+      await fetchDashboardData();
       setSeedMessage(
         `Berhasil memuat data contoh: Ujian Matematika (${res.accessCode}) & 3 NISN siswa (${res.sampleNisns.join(', ')}).`
       );
@@ -284,6 +328,7 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
         maxWarnings: Math.min(10, Math.max(1, Number(newExamMaxWarnings) || 3)),
         status: 'active' as ExamStatus,
         questionCount: 0,
+        questions: [],
         teacherId: user.uid,
         teacherName: (teacherProfile?.displayName || user.displayName || 'Guru').slice(0, 120),
         createdAt: serverTimestamp(),
@@ -302,6 +347,7 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
       setNewExamTitle('');
       setNewExamSubject('');
       setNewExamCode('');
+      await fetchDashboardData();
     } catch (error) {
       handleFirestoreError(error, OperationType.CREATE, `exams/${examId}`);
     } finally {
@@ -321,6 +367,7 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
         updatedAt: serverTimestamp(),
       });
       await batch.commit();
+      await fetchDashboardData();
     } catch (error) {
       handleFirestoreError(error, OperationType.UPDATE, `exams/${exam.id}`);
     }
@@ -329,6 +376,14 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
   const handleAddQuestion = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!user || !selectedExamId || qPrompt.trim().length < 3) return;
+
+    const cleanImageUrl = qImageUrl.trim().slice(0, 500);
+    if (cleanImageUrl && !isSafeImageUrl(cleanImageUrl)) {
+      setQuestionError('URL gambar harus diawali https:// atau path relatif / (maksimal 500 karakter).');
+      return;
+    }
+
+    setQuestionError(null);
     setSavingQuestion(true);
     const qId = `q_${Date.now()}`;
     const order = examQuestions.length + 1;
@@ -339,23 +394,36 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
 
       const options =
         qType === 'mc'
-          ? [qOptA.trim() || 'Pilihan A', qOptB.trim() || 'Pilihan B', qOptC.trim() || 'Pilihan C', qOptD.trim() || 'Pilihan D']
+          ? [
+              qOptA.trim() || 'Pilihan A',
+              qOptB.trim() || 'Pilihan B',
+              qOptC.trim() || 'Pilihan C',
+              qOptD.trim() || 'Pilihan D',
+            ]
           : [];
       const answerHash =
         qType === 'mc' ? await hashMcAnswer(selectedExamId, qId, qCorrect) : '';
 
-      const batch = writeBatch(db);
-      batch.set(doc(db, 'exams', selectedExamId, 'questions', qId), {
+      const newEmbeddedQuestion: QuestionRecord = {
         id: qId,
         examId: selectedExamId,
         order,
         type: qType,
         prompt: qPrompt.trim().slice(0, 2000),
+        imageUrl: cleanImageUrl,
         options,
         points: Math.min(100, Math.max(1, Number(qPoints) || 10)),
         answerHash,
         rubric: qType === 'essay' ? qRubric.trim().slice(0, 500) : '',
         teacherId: ownerId,
+        createdAt: Timestamp.now(),
+      };
+
+      const nextEmbeddedQuestions = [...examQuestions, newEmbeddedQuestion];
+
+      const batch = writeBatch(db);
+      batch.set(doc(db, 'exams', selectedExamId, 'questions', qId), {
+        ...newEmbeddedQuestion,
         createdAt: serverTimestamp(),
       });
       batch.set(doc(db, 'exams', selectedExamId, 'answer_keys', qId), {
@@ -365,17 +433,25 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
         teacherId: ownerId,
       });
       batch.update(doc(db, 'exams', selectedExamId), {
-        questionCount: order,
+        questionCount: nextEmbeddedQuestions.length,
+        questions: nextEmbeddedQuestions,
         updatedAt: serverTimestamp(),
       });
       await batch.commit();
 
+      setExamQuestions(nextEmbeddedQuestions);
+      if (qType === 'mc') {
+        setAnswerKeys((prev) => ({ ...prev, [qId]: qCorrect }));
+      }
+
       setQPrompt('');
+      setQImageUrl('');
       setQOptA('');
       setQOptB('');
       setQOptC('');
       setQOptD('');
       setQRubric('');
+      await fetchDashboardData();
     } catch (error) {
       handleFirestoreError(error, OperationType.CREATE, `exams/${selectedExamId}/questions/${qId}`);
     } finally {
@@ -385,14 +461,22 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
 
   const handleDeleteQuestion = async (q: QuestionRecord) => {
     try {
+      const nextEmbeddedQuestions = examQuestions
+        .filter((item) => item.id !== q.id)
+        .map((item, idx) => ({ ...item, order: idx + 1 }));
+
       const batch = writeBatch(db);
       batch.delete(doc(db, 'exams', q.examId, 'questions', q.id));
       batch.delete(doc(db, 'exams', q.examId, 'answer_keys', q.id));
       batch.update(doc(db, 'exams', q.examId), {
-        questionCount: Math.max(0, examQuestions.length - 1),
+        questionCount: nextEmbeddedQuestions.length,
+        questions: nextEmbeddedQuestions,
         updatedAt: serverTimestamp(),
       });
       await batch.commit();
+
+      setExamQuestions(nextEmbeddedQuestions);
+      await fetchDashboardData();
     } catch (error) {
       handleFirestoreError(error, OperationType.DELETE, `exams/${q.examId}/questions/${q.id}`);
     }
@@ -417,6 +501,7 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
       });
       setStuNisn('');
       setStuNama('');
+      await fetchDashboardData();
     } catch (error) {
       handleFirestoreError(error, OperationType.CREATE, `students/${cleanNisn}`);
     } finally {
@@ -430,6 +515,7 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
         active: !stu.active,
         updatedAt: serverTimestamp(),
       });
+      await fetchDashboardData();
     } catch (error) {
       handleFirestoreError(error, OperationType.UPDATE, `students/${stu.nisn}`);
     }
@@ -438,6 +524,7 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
   const handleDeleteStudent = async (nisn: string) => {
     try {
       await deleteDoc(doc(db, 'students', nisn));
+      await fetchDashboardData();
     } catch (error) {
       handleFirestoreError(error, OperationType.DELETE, `students/${nisn}`);
     }
@@ -464,6 +551,7 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
               : 'Dikunci oleh Guru',
         updatedAt: serverTimestamp(),
       });
+      await fetchDashboardData();
     } catch (error) {
       handleFirestoreError(error, OperationType.UPDATE, `exam_sessions/${sess.sessionId}`);
     }
@@ -473,6 +561,12 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
     setGradingSubmission(sub);
     setEssayScoreDraft(sub.essayScores || {});
     try {
+      const targetExam = exams.find((ex) => ex.id === sub.examId);
+      if (targetExam && Array.isArray(targetExam.questions) && targetExam.questions.length > 0) {
+        setGradingQuestions(targetExam.questions.filter((q) => q.type === 'essay'));
+        return;
+      }
+
       const qSnap = await getDocs(
         query(
           collection(db, 'exams', sub.examId, 'questions'),
@@ -514,6 +608,7 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
         updatedAt: serverTimestamp(),
       });
       setGradingSubmission(null);
+      await fetchDashboardData();
     } catch (error) {
       handleFirestoreError(
         error,
@@ -522,6 +617,50 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
       );
     } finally {
       setSavingGrade(false);
+    }
+  };
+
+  const handleUpdateTeacherApproval = async (
+    targetTeacher: TeacherProfile,
+    nextStatus: TeacherApprovalStatus
+  ) => {
+    if (!user || !isAdmin) return;
+    setBusyTeacherUid(targetTeacher.uid);
+    try {
+      await updateDoc(doc(db, 'teachers', targetTeacher.uid), {
+        approvalStatus: nextStatus,
+        reviewedBy: user.uid,
+        updatedAt: serverTimestamp(),
+      });
+      await fetchDashboardData();
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, `teachers/${targetTeacher.uid}`);
+    } finally {
+      setBusyTeacherUid(null);
+    }
+  };
+
+  const handleDeleteTeacherAccount = async (targetTeacher: TeacherProfile) => {
+    if (!user || !isAdmin || targetTeacher.uid === user.uid) return;
+    setBusyTeacherUid(targetTeacher.uid);
+    try {
+      await deleteDoc(doc(db, 'teachers', targetTeacher.uid));
+      await fetchDashboardData();
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, `teachers/${targetTeacher.uid}`);
+    } finally {
+      setBusyTeacherUid(null);
+    }
+  };
+
+  const handleDownloadSingleStudentPdf = (sub: SubmissionRecord, kkm: number) => {
+    setPdfError(null);
+    try {
+      const result = downloadStudentReportPdf(sub, kkm, crestImg.src);
+      setPdfPreview(result);
+    } catch (error) {
+      console.error('Gagal mengunduh PDF siswa:', error);
+      setPdfError('Gagal membuat file PDF rapor siswa. Silakan coba lagi.');
     }
   };
 
@@ -572,6 +711,66 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
     return { targetList, total, avg, highest, passed, passRate, cleanProctor, buckets, maxBucket };
   }, [submissions, selectedAnalyticsExam]);
 
+  const pendingTeachers = useMemo(
+    () =>
+      teachersList.filter(
+        (t) =>
+          t.email.toLowerCase() !== ADMIN_EMAIL &&
+          (!t.approvalStatus || t.approvalStatus === 'pending')
+      ),
+    [teachersList]
+  );
+
+  const handleDownloadAllGradesPdf = () => {
+    setPdfError(null);
+    try {
+      const selectedFilterExam =
+        gradeFilterExamId === 'all'
+          ? null
+          : exams.find((e) => e.id === gradeFilterExamId) || null;
+      const filterTitle = selectedFilterExam ? selectedFilterExam.title : 'Semua Ujian';
+      const teacherName = teacherProfile?.displayName || user?.displayName || 'Guru SD BOPKRI';
+      const result = downloadAllGradesRecapPdf(
+        filteredSubmissions,
+        exams,
+        teacherName,
+        filterTitle,
+        crestImg.src
+      );
+      setPdfPreview(result);
+    } catch (error) {
+      console.error('Gagal mengunduh rekap nilai PDF:', error);
+      setPdfError('Gagal membuat file PDF rekap nilai. Silakan coba lagi.');
+    }
+  };
+
+  const handleDownloadAnalyticsPdf = () => {
+    setPdfError(null);
+    try {
+      if (selectedAnalyticsExam) {
+        const result = downloadClassAnalyticsPdf(
+          selectedAnalyticsExam,
+          analyticsStats.targetList,
+          crestImg.src
+        );
+        setPdfPreview(result);
+      } else {
+        const teacherName = teacherProfile?.displayName || user?.displayName || 'Guru SD BOPKRI';
+        const result = downloadAllGradesRecapPdf(
+          submissions,
+          exams,
+          teacherName,
+          'Rekap Analitik Nilai',
+          crestImg.src
+        );
+        setPdfPreview(result);
+      }
+    } catch (error) {
+      console.error('Gagal mengunduh rekap analitik PDF:', error);
+      setPdfError('Gagal membuat file PDF analitik kelas. Silakan coba lagi.');
+    }
+  };
+
   if (!authReady) {
     return (
       <section className="max-w-4xl mx-auto px-6 py-16 text-center text-sm text-slate-500">
@@ -580,7 +779,7 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
     );
   }
 
-  if (!user || !user.emailVerified) {
+  if (!user || !user.emailVerified || !isApprovedTeacher) {
     return (
       <section className="max-w-xl mx-auto px-6 py-12">
         <div className="bg-white border border-slate-200 rounded-2xl p-8 space-y-6 text-center">
@@ -589,16 +788,36 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
           </div>
           <div className="space-y-2">
             <p className="text-xs font-medium text-slate-500">{SCHOOL_NAME}</p>
-            <h1 className="text-2xl font-bold text-slate-900">Portal Guru & Pengawas</h1>
+            <h1 className="text-2xl font-bold text-slate-900">Portal Guru &amp; Pengawas</h1>
             <p className="text-sm text-slate-600 leading-relaxed">
-              Masuk menggunakan akun Google resmi Anda untuk mengelola bank soal pilihan ganda dan essay, memantau ujian secara langsung, serta mengunduh laporan analitik PDF.
+              Masuk menggunakan akun Google resmi Anda. Setiap pendaftaran atau login akun Google guru baru wajib diverifikasi Admin Sekolah sebelum dapat melanjutkan masuk ke dashboard.
             </p>
           </div>
 
-          {authError && (
-            <div className="p-3.5 rounded-xl bg-red-50 border border-red-200 text-sm text-red-700">
-              {authError}
+          {authNotice ? (
+            <div
+              className={`p-4 rounded-xl border text-left space-y-1 ${
+                authNotice.type === 'pending'
+                  ? 'bg-amber-50 border-amber-200 text-amber-900'
+                  : 'bg-red-50 border-red-200 text-red-800'
+              }`}
+            >
+              <div className="flex items-center gap-2 text-sm font-bold">
+                {authNotice.type === 'pending' ? (
+                  <Clock className="w-4 h-4 shrink-0 text-amber-700" />
+                ) : (
+                  <ShieldAlert className="w-4 h-4 shrink-0 text-red-700" />
+                )}
+                <span>{authNotice.title}</span>
+              </div>
+              <p className="text-xs leading-relaxed">{authNotice.message}</p>
             </div>
+          ) : (
+            authError && (
+              <div className="p-3.5 rounded-xl bg-red-50 border border-red-200 text-sm text-red-700">
+                {authError}
+              </div>
+            )
           )}
 
           <button
@@ -608,11 +827,37 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
             className="w-full inline-flex items-center justify-center gap-2.5 h-12 rounded-xl bg-blue-700 text-white text-sm font-semibold hover:bg-blue-800 transition-colors cursor-pointer disabled:opacity-60"
           >
             <LogIn className="w-4 h-4" />
-            {authLoading ? 'Menghubungkan ke Google...' : 'Masuk Guru dengan Google OAuth'}
+            {authLoading ? 'Memeriksa Verifikasi Admin...' : 'Masuk / Daftar Guru dengan Google'}
           </button>
+
+          <p className="text-xs text-slate-500">
+            Admin Sekolah: <span className="font-mono">{ADMIN_EMAIL}</span>
+          </p>
         </div>
       </section>
     );
+  }
+
+  const tabs: Array<{
+    id: TeacherTab;
+    label: string;
+    icon: React.ComponentType<{ className?: string }>;
+    badge?: number;
+  }> = [
+    { id: 'monitor', label: 'Monitor Pengawas', icon: Activity },
+    { id: 'exams', label: 'Ujian & Bank Soal', icon: BookOpen },
+    { id: 'students', label: 'Daftar NISN Siswa', icon: Users },
+    { id: 'grades', label: 'Koreksi & Nilai', icon: FileText },
+    { id: 'analytics', label: 'Analitik & PDF', icon: BarChart3 },
+  ];
+
+  if (isAdmin) {
+    tabs.push({
+      id: 'approvals',
+      label: 'Verifikasi Akun',
+      icon: UserCheck,
+      badge: pendingTeachers.length > 0 ? pendingTeachers.length : undefined,
+    });
   }
 
   return (
@@ -623,7 +868,7 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
           <div className="flex items-center gap-2 text-xs text-slate-500">
             <span>{SCHOOL_NAME}</span>
             <span aria-hidden="true">·</span>
-            <span>{isAdmin ? 'Admin Sekolah' : 'Guru Pengampu'}</span>
+            <span>{isAdmin ? 'Admin Sekolah' : 'Guru Terverifikasi'}</span>
             <span aria-hidden="true">·</span>
             <span>{user.email}</span>
           </div>
@@ -633,6 +878,16 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
         </div>
 
         <div className="flex flex-wrap items-center gap-3">
+          <button
+            type="button"
+            disabled={refreshingData}
+            onClick={() => void handleManualRefresh()}
+            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl border border-slate-300 bg-white text-slate-700 text-xs font-semibold hover:bg-slate-50 transition-colors cursor-pointer disabled:opacity-60"
+          >
+            <RefreshCw className={`w-4 h-4 text-blue-700 ${refreshingData ? 'animate-spin' : ''}`} />
+            {refreshingData ? 'Menyegarkan...' : 'Segarkan Data'}
+          </button>
+
           <button
             type="button"
             disabled={seeding}
@@ -655,6 +910,25 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
         </div>
       </div>
 
+      {/* Pending Admin Approvals Alert Banner */}
+      {isAdmin && pendingTeachers.length > 0 && activeTab !== 'approvals' && (
+        <div className="p-4 rounded-xl bg-amber-50 border border-amber-200 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 text-sm text-amber-900">
+            <Clock className="w-4 h-4 text-amber-700 shrink-0" />
+            <span>
+              Terdapat <span className="font-bold">{pendingTeachers.length} akun Google guru</span> menunggu persetujuan Admin sebelum dapat login.
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setActiveTab('approvals')}
+            className="px-4 py-2 rounded-xl bg-amber-600 text-white text-xs font-semibold hover:bg-amber-700 cursor-pointer"
+          >
+            Tinjau Verifikasi Akun
+          </button>
+        </div>
+      )}
+
       {seedMessage && (
         <div className="p-4 rounded-xl bg-emerald-50 border border-emerald-200 text-sm text-emerald-800 flex items-center justify-between gap-3">
           <span>{seedMessage}</span>
@@ -663,6 +937,20 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
             onClick={() => setSeedMessage(null)}
             className="text-emerald-700 hover:text-emerald-900 cursor-pointer"
             aria-label="Tutup pesan"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
+      {pdfError && (
+        <div className="p-4 rounded-xl bg-red-50 border border-red-200 text-sm text-red-700 flex items-center justify-between gap-3">
+          <span>{pdfError}</span>
+          <button
+            type="button"
+            onClick={() => setPdfError(null)}
+            className="text-red-700 hover:text-red-900 cursor-pointer"
+            aria-label="Tutup pesan error PDF"
           >
             <X className="w-4 h-4" />
           </button>
@@ -699,15 +987,7 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
 
       {/* Segmented Workspace Navigation */}
       <div className="flex flex-wrap items-center gap-1.5 p-1.5 bg-slate-200/70 rounded-xl w-fit">
-        {(
-          [
-            { id: 'monitor', label: 'Monitor Langsung', icon: Activity },
-            { id: 'exams', label: 'Ujian & Bank Soal', icon: BookOpen },
-            { id: 'students', label: 'Daftar NISN Siswa', icon: Users },
-            { id: 'grades', label: 'Koreksi & Nilai', icon: FileText },
-            { id: 'analytics', label: 'Analitik & PDF', icon: BarChart3 },
-          ] as const
-        ).map((tab) => {
+        {tabs.map((tab) => {
           const Icon = tab.icon;
           const active = activeTab === tab.id;
           return (
@@ -722,24 +1002,38 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
               }`}
             >
               <Icon className="w-4 h-4" />
-              {tab.label}
+              <span>{tab.label}</span>
+              {typeof tab.badge === 'number' && (
+                <span className="px-1.5 py-0.5 rounded-md bg-amber-600 text-white text-[10px] font-mono">
+                  {tab.badge}
+                </span>
+              )}
             </button>
           );
         })}
       </div>
 
-      {/* TAB 1: LIVE PROCTOR MONITOR */}
+      {/* TAB 1: PROCTOR MONITOR */}
       {activeTab === 'monitor' && (
         <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
-          <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between gap-4">
+          <div className="px-6 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-4">
             <div>
               <h2 className="text-base font-bold text-slate-900">
-                Pengawasan Real-Time Antar Perangkat
+                Pengawasan Sesi Ujian Siswa
               </h2>
               <p className="text-xs text-slate-500">
-                Pembaruan langsung status siswa, sisa waktu, dan peringatan perpindahan tab.
+                Data disinkronkan tiap autosave 3 menit dan dapat diperbarui kapan saja dengan tombol Segarkan Data.
               </p>
             </div>
+            <button
+              type="button"
+              disabled={refreshingData}
+              onClick={() => void handleManualRefresh()}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-300 bg-white text-slate-700 text-xs font-semibold hover:bg-slate-50 cursor-pointer disabled:opacity-60"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${refreshingData ? 'animate-spin' : ''}`} />
+              Perbarui Tabel
+            </button>
           </div>
 
           {sessions.length === 0 ? (
@@ -748,7 +1042,7 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
                 Belum ada siswa yang sedang mengerjakan ujian.
               </p>
               <p className="text-xs text-slate-500">
-                Bagikan Kode Sesi kepada siswa agar aktivitas mereka muncul otomatis di sini.
+                Bagikan Kode Sesi kepada siswa, lalu klik Segarkan Data untuk melihat progres mereka.
               </p>
             </div>
           ) : (
@@ -1034,7 +1328,7 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
           <div className="lg:col-span-7 space-y-6">
             {!selectedExamId ? (
               <div className="bg-white border border-slate-200 rounded-2xl p-10 text-center text-sm text-slate-500">
-                Pilih atau buat ujian di sebelah kiri untuk mengelola Bank Soal Pilihan Ganda & Essay.
+                Pilih atau buat ujian di sebelah kiri untuk mengelola Bank Soal Pilihan Ganda &amp; Essay.
               </div>
             ) : (
               <>
@@ -1083,6 +1377,20 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
                       onChange={(e) => setQPrompt(e.target.value)}
                       placeholder="Tuliskan pertanyaan dengan bahasa yang jelas untuk siswa..."
                       className="w-full p-3 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-blue-600"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      URL Gambar Soal (Opsional)
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={500}
+                      value={qImageUrl}
+                      onChange={(e) => setQImageUrl(e.target.value)}
+                      placeholder="https://... atau /gambar-soal.png"
+                      className="w-full h-10 px-3 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-blue-600"
                     />
                   </div>
 
@@ -1185,6 +1493,10 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
                     </div>
                   )}
 
+                  {questionError && (
+                    <p className="text-xs font-medium text-red-700">{questionError}</p>
+                  )}
+
                   <button
                     type="submit"
                     disabled={savingQuestion}
@@ -1231,6 +1543,18 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
                               <Trash2 className="w-4 h-4" />
                             </button>
                           </div>
+                          {isSafeImageUrl(q.imageUrl) && (
+                            <div className="rounded-lg border border-slate-200 bg-slate-50 p-2 w-fit">
+                              {/* eslint-disable-next-line @next/next/no-img-element */}
+                              <img
+                                src={q.imageUrl}
+                                alt={`Gambar soal ${idx + 1}`}
+                                loading="lazy"
+                                referrerPolicy="no-referrer"
+                                className="max-h-36 w-auto rounded object-contain"
+                              />
+                            </div>
+                          )}
                           {q.type === 'mc' && (
                             <div className="grid grid-cols-2 gap-1.5 text-xs text-slate-600">
                               {q.options.map((opt, i) => (
@@ -1393,24 +1717,35 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
           <div className="px-6 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-4">
             <div>
               <h2 className="text-base font-bold text-slate-900">
-                Database Nilai & Koreksi Essay
+                Database Nilai &amp; Koreksi Essay
               </h2>
               <p className="text-xs text-slate-500">
-                Nilai pilihan ganda dihitung instan; essay dapat dikoreksi dan langsung tersinkron ke perangkat siswa.
+                Nilai pilihan ganda dihitung otomatis; essay dapat dikoreksi dan langsung diunduh sebagai rapor maupun rekap PDF.
               </p>
             </div>
-            <select
-              value={gradeFilterExamId}
-              onChange={(e) => setGradeFilterExamId(e.target.value)}
-              className="h-9 px-3 rounded-xl border border-slate-300 bg-white text-xs font-medium text-slate-700"
-            >
-              <option value="all">Semua Ujian</option>
-              {exams.map((ex) => (
-                <option key={ex.id} value={ex.id}>
-                  {ex.title}
-                </option>
-              ))}
-            </select>
+            <div className="flex flex-wrap items-center gap-3">
+              <select
+                value={gradeFilterExamId}
+                onChange={(e) => setGradeFilterExamId(e.target.value)}
+                className="h-9 px-3 rounded-xl border border-slate-300 bg-white text-xs font-medium text-slate-700"
+              >
+                <option value="all">Semua Ujian</option>
+                {exams.map((ex) => (
+                  <option key={ex.id} value={ex.id}>
+                    {ex.title}
+                  </option>
+                ))}
+              </select>
+
+              <button
+                type="button"
+                onClick={handleDownloadAllGradesPdf}
+                className="inline-flex items-center gap-1.5 h-9 px-4 rounded-xl bg-blue-700 text-white text-xs font-semibold hover:bg-blue-800 cursor-pointer"
+              >
+                <FileDown className="w-3.5 h-3.5" />
+                Unduh Rekap Nilai PDF
+              </button>
+            </div>
           </div>
 
           {filteredSubmissions.length === 0 ? (
@@ -1485,9 +1820,7 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
                           )}
                           <button
                             type="button"
-                            onClick={() =>
-                              void downloadStudentReportPdf(sub, kkm, crestImg.src)
-                            }
+                            onClick={() => handleDownloadSingleStudentPdf(sub, kkm)}
                             className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-slate-300 text-slate-700 text-xs font-medium hover:bg-slate-50 cursor-pointer"
                           >
                             <FileDown className="w-3.5 h-3.5" />
@@ -1524,22 +1857,14 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
               </select>
             </div>
 
-            {selectedAnalyticsExam && (
-              <button
-                type="button"
-                onClick={() =>
-                  void downloadClassAnalyticsPdf(
-                    selectedAnalyticsExam,
-                    analyticsStats.targetList,
-                    crestImg.src
-                  )
-                }
-                className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-blue-700 text-white text-sm font-semibold hover:bg-blue-800 cursor-pointer"
-              >
-                <FileDown className="w-4 h-4" />
-                Unduh Rekap Analitik PDF
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={handleDownloadAnalyticsPdf}
+              className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-blue-700 text-white text-sm font-semibold hover:bg-blue-800 cursor-pointer"
+            >
+              <FileDown className="w-4 h-4" />
+              Unduh Rekap Analitik PDF
+            </button>
           </div>
 
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
@@ -1602,6 +1927,131 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
               })}
             </div>
           </div>
+        </div>
+      )}
+
+      {/* TAB 6: ADMIN TEACHER ACCOUNT VERIFICATION */}
+      {activeTab === 'approvals' && isAdmin && (
+        <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
+          <div className="px-6 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-4">
+            <div>
+              <h2 className="text-base font-bold text-slate-900">
+                Verifikasi Akun Google Guru &amp; Pengawas
+              </h2>
+              <p className="text-xs text-slate-500">
+                Setiap pendaftaran atau login akun Google guru wajib disetujui Admin sebelum dapat melanjutkan masuk ke Exambogo.
+              </p>
+            </div>
+            <button
+              type="button"
+              disabled={refreshingData}
+              onClick={() => void handleManualRefresh()}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-300 bg-white text-slate-700 text-xs font-semibold hover:bg-slate-50 cursor-pointer disabled:opacity-60"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${refreshingData ? 'animate-spin' : ''}`} />
+              Segarkan Daftar Akun
+            </button>
+          </div>
+
+          {teachersList.length === 0 ? (
+            <div className="p-10 text-center text-sm text-slate-500">
+              Belum ada akun Google guru lain yang mendaftar.
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="bg-slate-50 border-b border-slate-200 text-xs font-semibold text-slate-600">
+                    <th className="py-3 px-4">Nama Guru</th>
+                    <th className="py-3 px-4">Email Google</th>
+                    <th className="py-3 px-4">Status Verifikasi</th>
+                    <th className="py-3 px-4 text-right">Keputusan Admin</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200 text-sm">
+                  {teachersList.map((t) => {
+                    const isSelfAdmin =
+                      t.uid === user.uid || t.email.toLowerCase() === ADMIN_EMAIL;
+                    const effectiveStatus: TeacherApprovalStatus = isSelfAdmin
+                      ? 'approved'
+                      : t.approvalStatus || 'pending';
+                    const isBusy = busyTeacherUid === t.uid;
+
+                    return (
+                      <tr key={t.uid} className="hover:bg-slate-50/70">
+                        <td className="py-3.5 px-4">
+                          <p className="font-semibold text-slate-900">{t.displayName}</p>
+                          <p className="text-xs text-slate-500">{t.schoolName}</p>
+                        </td>
+                        <td className="py-3.5 px-4 font-mono text-xs text-slate-700">
+                          {t.email}
+                        </td>
+                        <td className="py-3.5 px-4">
+                          {effectiveStatus === 'approved' && (
+                            <span className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-700">
+                              <CheckCircle2 className="w-3.5 h-3.5" />
+                              {isSelfAdmin ? 'Admin Utama' : 'Disetujui'}
+                            </span>
+                          )}
+                          {effectiveStatus === 'pending' && (
+                            <span className="inline-flex items-center gap-1 text-xs font-semibold text-amber-700">
+                              <Clock className="w-3.5 h-3.5" />
+                              Menunggu Verifikasi
+                            </span>
+                          )}
+                          {effectiveStatus === 'rejected' && (
+                            <span className="inline-flex items-center gap-1 text-xs font-semibold text-red-700">
+                              <UserX className="w-3.5 h-3.5" />
+                              Ditolak
+                            </span>
+                          )}
+                        </td>
+                        <td className="py-3.5 px-4 text-right space-x-2 whitespace-nowrap">
+                          {isSelfAdmin ? (
+                            <span className="text-xs text-slate-400">Akun Admin</span>
+                          ) : (
+                            <>
+                              {effectiveStatus !== 'approved' && (
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() => void handleUpdateTeacherApproval(t, 'approved')}
+                                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-600 text-white text-xs font-semibold hover:bg-emerald-700 cursor-pointer disabled:opacity-60"
+                                >
+                                  <UserCheck className="w-3.5 h-3.5" />
+                                  Setujui Akun
+                                </button>
+                              )}
+                              {effectiveStatus !== 'rejected' && (
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() => void handleUpdateTeacherApproval(t, 'rejected')}
+                                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-red-200 text-red-700 text-xs font-medium hover:bg-red-50 cursor-pointer disabled:opacity-60"
+                                >
+                                  <UserX className="w-3.5 h-3.5" />
+                                  Tolak
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => void handleDeleteTeacherAccount(t)}
+                                className="p-1.5 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 cursor-pointer disabled:opacity-60"
+                                aria-label="Hapus akun guru"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            </>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
         </div>
       )}
 
@@ -1686,6 +2136,8 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
           </div>
         </div>
       )}
+
+      <PdfPreviewModal pdf={pdfPreview} onClose={() => setPdfPreview(null)} />
     </section>
   );
 }

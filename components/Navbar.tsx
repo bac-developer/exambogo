@@ -17,11 +17,18 @@ export function Navbar({
   onNavigate,
   disableNavigation = false,
 }: NavbarProps) {
-  const { user, signInTeacherWithGoogle, signOutTeacher, authLoading } = useFirebase();
+  const { user, teacherProfile, isAdmin, signInTeacherWithGoogle, signOutTeacher, authLoading } =
+    useFirebase();
+
+  const isApprovedTeacher = Boolean(
+    user &&
+      teacherProfile &&
+      (isAdmin || teacherProfile.approvalStatus === 'approved')
+  );
 
   const handleTeacherAction = async () => {
     if (disableNavigation) return;
-    if (user) {
+    if (isApprovedTeacher) {
       if (activeView === 'teacher') {
         await signOutTeacher();
         onNavigate('home');
@@ -29,8 +36,8 @@ export function Navbar({
         onNavigate('teacher');
       }
     } else {
-      const ok = await signInTeacherWithGoogle();
-      if (ok) {
+      const outcome = await signInTeacherWithGoogle();
+      if (outcome !== 'cancelled') {
         onNavigate('teacher');
       }
     }
@@ -105,7 +112,7 @@ export function Navbar({
             onClick={handleTeacherAction}
             className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-blue-700 text-white text-sm font-medium hover:bg-blue-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
           >
-            {user ? (
+            {isApprovedTeacher ? (
               activeView === 'teacher' ? (
                 <>
                   <LogOut className="w-4 h-4" />

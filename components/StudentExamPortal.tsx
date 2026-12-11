@@ -11,6 +11,7 @@ import {
   FileDown,
   Flag,
   Lock,
+  RefreshCw,
   Send,
   ShieldAlert,
   ShieldCheck,
@@ -23,7 +24,6 @@ import {
   getDoc,
   getDocs,
   limit,
-  onSnapshot,
   orderBy,
   query,
   serverTimestamp,
@@ -47,7 +47,11 @@ import {
   downloadStudentReportPdf,
   evaluateSubmissionScores,
   formatTimer,
+  GeneratedPdfResult,
+  isSafeImageUrl,
+  preloadCrestImage,
 } from '@/lib/examUtils';
+import { PdfPreviewModal } from './PdfPreviewModal';
 import mascotImg from '@/src/assets/images/mascot_bogo_owl_1796906658120.jpg';
 import crestImg from '@/src/assets/images/badge_bopkri_crest_1796906658807.jpg';
 
@@ -57,6 +61,73 @@ interface StudentExamPortalProps {
   onExamActiveChange?: (active: boolean) => void;
   prefillNisn?: string;
   prefillCode?: string;
+}
+
+interface CachedExamPayload {
+  exam: ExamRecord;
+  questions: QuestionRecord[];
+  cachedAt: number;
+}
+
+interface CachedActiveSession {
+  stage: 'exam' | 'locked' | 'result';
+  student: StudentRecord;
+  exam: ExamRecord;
+  questions: QuestionRecord[];
+  sessionId: string;
+  currentIdx: number;
+  mcAnswers: Record<string, MCOption>;
+  essayAnswers: Record<string, string>;
+  flaggedQuestions: Record<string, boolean>;
+  remainingSeconds: number;
+  warningsCount: number;
+  violationEvents: string[];
+  submission: SubmissionRecord | null;
+  savedAt: number;
+}
+
+const ACTIVE_SESSION_STORAGE_KEY = 'exambogo_active_session_v1';
+const AUTOSAVE_INTERVAL_MS = 3 * 60 * 1000; // 3 menit sekali sesuai aturan kuota
+
+function getExamCacheKey(examId: string): string {
+  return `exambogo_exam_cache_${examId}`;
+}
+
+function getCodeMapCacheKey(accessCode: string): string {
+  return `exambogo_code_map_${accessCode}`;
+}
+
+function readLocalJson<T>(key: string): T | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(key);
+    if (!raw) return null;
+    return JSON.parse(raw) as T;
+  } catch {
+    return null;
+  }
+}
+
+function writeLocalJson(key: string, value: unknown): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    // Ignore storage quota errors cleanly
+  }
+}
+
+function removeLocalKey(key: string): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.removeItem(key);
+  } catch {
+    // Ignore
+  }
+}
+
+function sortQuestions(list: QuestionRecord[]): QuestionRecord[] {
+  return list.slice().sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
 }
 
 export function StudentExamPortal({
@@ -87,7 +158,13 @@ export function StudentExamPortal({
   const [confirmSubmitOpen, setConfirmSubmitOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
 
+  const [checkingLock, setCheckingLock] = useState(false);
+  const [refreshingGrade, setRefreshingGrade] = useState(false);
+  const [statusMessage, setStatusMessage] = useState<string | null>(null);
+
   const [submission, setSubmission] = useState<SubmissionRecord | null>(null);
+  const [pdfPreview, setPdfPreview] = useState<GeneratedPdfResult | null>(null);
+  const [pdfError, setPdfError] = useState<string | null>(null);
 
   const lastViolationTsRef = useRef<number>(0);
   const remainingRef = useRef<number>(0);
@@ -95,6 +172,13 @@ export function StudentExamPortal({
   const warningsRef = useRef<number>(0);
   const stageRef = useRef<StudentStage>('login');
   const isSubmittingRef = useRef<boolean>(false);
+  const mcAnswersRef = useRef<Record<string, MCOption>>({});
+  const essayAnswersRef = useRef<Record<string, string>>({});
+  const questionsRef = useRef<QuestionRecord[]>([]);
+
+  useEffect(() => {
+    preloadCrestImage(crestImg.src);
+  }, []);
 
   useEffect(() => {
     stageRef.current = stage;
@@ -118,49 +202,93 @@ export function StudentExamPortal({
     warningsRef.current = warningsCount;
   }, [warningsCount]);
 
-  // Real-time listener on active exam_session (allows remote lock/unlock by Teacher)
   useEffect(() => {
-    if (!sessionId || (stage !== 'exam' && stage !== 'locked')) return;
-    const sessionPath = `exam_sessions/${sessionId}`;
-    const unsubscribe = onSnapshot(
-      doc(db, 'exam_sessions', sessionId),
-      (snap) => {
-        if (!snap.exists()) return;
-        const data = snap.data() as ExamSessionRecord;
-        if (data.status === 'locked' && stageRef.current !== 'locked') {
-          setStage('locked');
-        } else if (
-          (data.status === 'in_progress' || data.status === 'flagged') &&
-          stageRef.current === 'locked'
-        ) {
-          setWarningsCount(data.warningsCount);
-          setStage('exam');
-        }
-      },
-      (error) => {
-        handleFirestoreError(error, OperationType.GET, sessionPath);
-      }
-    );
-    return unsubscribe;
-  }, [sessionId, stage]);
+    mcAnswersRef.current = mcAnswers;
+  }, [mcAnswers]);
 
-  // Real-time listener on student's submission so essay scores from teacher appear immediately
   useEffect(() => {
-    if (stage !== 'result' || !sessionId) return;
-    const subPath = `submissions/${sessionId}`;
-    const unsubscribe = onSnapshot(
-      doc(db, 'submissions', sessionId),
-      (snap) => {
-        if (snap.exists()) {
-          setSubmission(snap.data() as SubmissionRecord);
-        }
-      },
-      (error) => {
-        handleFirestoreError(error, OperationType.GET, subPath);
+    essayAnswersRef.current = essayAnswers;
+  }, [essayAnswers]);
+
+  useEffect(() => {
+    questionsRef.current = questions;
+  }, [questions]);
+
+  const persistSessionToLocalStorage = useCallback(
+    (overrides?: Partial<CachedActiveSession>) => {
+      const targetStage = overrides?.stage ?? stageRef.current;
+      if (targetStage === 'login') return;
+      const activeStudent = overrides?.student ?? student;
+      const activeExam = overrides?.exam ?? exam;
+      const activeSessionId = overrides?.sessionId ?? sessionId;
+      if (!activeStudent || !activeExam || !activeSessionId) return;
+
+      const payload: CachedActiveSession = {
+        stage: targetStage as 'exam' | 'locked' | 'result',
+        student: activeStudent,
+        exam: activeExam,
+        questions: overrides?.questions ?? questionsRef.current,
+        sessionId: activeSessionId,
+        currentIdx: overrides?.currentIdx ?? currentIdx,
+        mcAnswers: overrides?.mcAnswers ?? mcAnswersRef.current,
+        essayAnswers: overrides?.essayAnswers ?? essayAnswersRef.current,
+        flaggedQuestions: overrides?.flaggedQuestions ?? flaggedQuestions,
+        remainingSeconds: overrides?.remainingSeconds ?? remainingRef.current,
+        warningsCount: overrides?.warningsCount ?? warningsRef.current,
+        violationEvents: overrides?.violationEvents ?? violationEvents,
+        submission: overrides?.submission !== undefined ? overrides.submission : submission,
+        savedAt: Date.now(),
+      };
+      writeLocalJson(ACTIVE_SESSION_STORAGE_KEY, payload);
+    },
+    [student, exam, sessionId, currentIdx, flaggedQuestions, violationEvents, submission]
+  );
+
+  // Restore active exam session from localStorage on page refresh (0 Firestore reads)
+  useEffect(() => {
+    if (prefillNisn || prefillCode) return;
+    const timer = window.setTimeout(() => {
+      const saved = readLocalJson<CachedActiveSession>(ACTIVE_SESSION_STORAGE_KEY);
+      if (!saved || !saved.student || !saved.exam || !saved.sessionId) return;
+      if (saved.stage !== 'result' && (!Array.isArray(saved.questions) || saved.questions.length === 0)) {
+        return;
       }
-    );
-    return unsubscribe;
-  }, [stage, sessionId]);
+
+      setStudent(saved.student);
+      setExam(saved.exam);
+      setQuestions(saved.questions || []);
+      setSessionId(saved.sessionId);
+      setCurrentIdx(saved.currentIdx || 0);
+      setMcAnswers(saved.mcAnswers || {});
+      setEssayAnswers(saved.essayAnswers || {});
+      setFlaggedQuestions(saved.flaggedQuestions || {});
+      setRemainingSeconds(saved.remainingSeconds || 0);
+      setWarningsCount(saved.warningsCount || 0);
+      setViolationEvents(saved.violationEvents || []);
+      setSubmission(saved.submission || null);
+      setStage(saved.stage);
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [prefillNisn, prefillCode]);
+
+  // Persist local answers/flags/page to localStorage immediately on change
+  useEffect(() => {
+    if (stage === 'login') return;
+    persistSessionToLocalStorage();
+  }, [stage, currentIdx, mcAnswers, essayAnswers, flaggedQuestions, warningsCount, violationEvents, submission, persistSessionToLocalStorage]);
+
+  const buildCleanEssayAnswers = useCallback(
+    (sourceQuestions: QuestionRecord[], sourceEssays: Record<string, string>) => {
+      const cleanEssayAnswers: Record<string, string> = {};
+      for (const q of sourceQuestions) {
+        if (q.type === 'essay') {
+          cleanEssayAnswers[q.id] = (sourceEssays[q.id] || '').slice(0, 2000);
+        }
+      }
+      return cleanEssayAnswers;
+    },
+    []
+  );
 
   const handleSubmitExam = useCallback(async () => {
     if (!student || !exam || !sessionId || isSubmittingRef.current) return;
@@ -169,16 +297,13 @@ export function StudentExamPortal({
     setConfirmSubmitOpen(false);
 
     try {
-      const evaluation = await evaluateSubmissionScores(exam.id, questions, mcAnswers);
+      const currentQuestions = questionsRef.current;
+      const currentMc = mcAnswersRef.current;
+      const cleanEssayAnswers = buildCleanEssayAnswers(currentQuestions, essayAnswersRef.current);
+
+      const evaluation = await evaluateSubmissionScores(exam.id, currentQuestions, currentMc);
       const totalDuration = exam.durationMinutes * 60;
       const usedSeconds = Math.max(0, totalDuration - remainingRef.current);
-
-      const cleanEssayAnswers: Record<string, string> = {};
-      for (const q of questions) {
-        if (q.type === 'essay') {
-          cleanEssayAnswers[q.id] = (essayAnswers[q.id] || '').slice(0, 2000);
-        }
-      }
 
       const submissionPayload = {
         submissionId: sessionId,
@@ -189,7 +314,7 @@ export function StudentExamPortal({
         studentName: student.nama,
         studentKelas: student.kelas,
         teacherId: exam.teacherId,
-        mcAnswers,
+        mcAnswers: currentMc,
         essayAnswers: cleanEssayAnswers,
         essayScores: {},
         mcScore: evaluation.mcScore,
@@ -213,55 +338,95 @@ export function StudentExamPortal({
         lastViolationReason: violationEvents[violationEvents.length - 1] || '',
         answeredCount: answeredCountRef.current,
         remainingSeconds: remainingRef.current,
+        mcAnswers: currentMc,
+        essayAnswers: cleanEssayAnswers,
         updatedAt: serverTimestamp(),
       });
       await batch.commit();
 
-      setSubmission({
-        ...(submissionPayload as unknown as SubmissionRecord),
-      });
+      const localSubmission: SubmissionRecord = {
+        submissionId: sessionId,
+        examId: exam.id,
+        examTitle: exam.title,
+        subject: exam.subject,
+        studentNisn: student.nisn,
+        studentName: student.nama,
+        studentKelas: student.kelas,
+        teacherId: exam.teacherId,
+        mcAnswers: currentMc,
+        essayAnswers: cleanEssayAnswers,
+        essayScores: {},
+        mcScore: evaluation.mcScore,
+        mcMaxScore: evaluation.mcMaxScore,
+        essayScore: 0,
+        essayMaxScore: evaluation.essayMaxScore,
+        finalScore: evaluation.finalScore,
+        gradingStatus: evaluation.hasEssay ? 'needs_essay_review' : 'auto_graded',
+        warningsCount: warningsRef.current,
+        violationEvents: violationEvents.slice(0, 20),
+        durationUsedSeconds: usedSeconds,
+      };
+
+      setSubmission(localSubmission);
       setStage('result');
+      persistSessionToLocalStorage({
+        stage: 'result',
+        submission: localSubmission,
+      });
     } catch (error) {
       handleFirestoreError(error, OperationType.WRITE, `submissions/${sessionId}`);
     } finally {
       setSubmitting(false);
       isSubmittingRef.current = false;
     }
-  }, [student, exam, sessionId, questions, mcAnswers, essayAnswers, violationEvents]);
+  }, [student, exam, sessionId, violationEvents, buildCleanEssayAnswers, persistSessionToLocalStorage]);
 
-  // Countdown timer
+  // Countdown timer (saves remainingSeconds to localStorage every 5s cleanly)
   useEffect(() => {
     if (stage !== 'exam') return;
     const timer = window.setInterval(() => {
       setRemainingSeconds((prev) => {
-        if (prev <= 1) {
+        const nextVal = prev - 1;
+        if (nextVal <= 0) {
           window.clearInterval(timer);
           void handleSubmitExam();
           return 0;
         }
-        return prev - 1;
+        if (nextVal % 5 === 0) {
+          remainingRef.current = nextVal;
+          persistSessionToLocalStorage({ remainingSeconds: nextVal });
+        }
+        return nextVal;
       });
     }, 1000);
     return () => window.clearInterval(timer);
-  }, [stage, handleSubmitExam]);
+  }, [stage, handleSubmitExam, persistSessionToLocalStorage]);
 
-  // Periodic heartbeat sync every 15 seconds (quota-friendly)
+  // Quota-saving 3-minute autosave to Firestore (180,000 ms) — no 15s polling or onSnapshot
   useEffect(() => {
     if (stage !== 'exam' || !sessionId) return;
     const interval = window.setInterval(() => {
       if (stageRef.current !== 'exam') return;
-      updateDoc(doc(db, 'exam_sessions', sessionId), {
-        answeredCount: answeredCountRef.current,
-        remainingSeconds: remainingRef.current,
-        updatedAt: serverTimestamp(),
-      }).catch((err) => {
-        console.warn('Heartbeat sync skipped:', err);
+      const cleanEssays = buildCleanEssayAnswers(questionsRef.current, essayAnswersRef.current);
+      setDoc(
+        doc(db, 'exam_sessions', sessionId),
+        {
+          answeredCount: answeredCountRef.current,
+          remainingSeconds: remainingRef.current,
+          mcAnswers: mcAnswersRef.current,
+          essayAnswers: cleanEssays,
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      ).catch((err) => {
+        console.warn('Autosave 3 menit dilewati:', err);
       });
-    }, 15000);
+    }, AUTOSAVE_INTERVAL_MS);
     return () => window.clearInterval(interval);
-  }, [stage, sessionId]);
+  }, [stage, sessionId, buildCleanEssayAnswers]);
 
-  // Auto-Proctor (Pengawas Otomatis)
+  // Auto-Proctor (Pengawas Otomatis): keeps local state immediate, only writes Firestore when locked
+  // (or batched with 3-min autosave / final submit for non-locking warnings to conserve Spark Plan writes)
   const recordProctorViolation = useCallback(
     async (reason: string) => {
       if (stageRef.current !== 'exam' || !exam || !sessionId || isSubmittingRef.current) return;
@@ -284,26 +449,28 @@ export function StudentExamPortal({
       if (nextStatus === 'locked') {
         setProctorModalMsg(null);
         setStage('locked');
+        try {
+          const cleanEssays = buildCleanEssayAnswers(questionsRef.current, essayAnswersRef.current);
+          await updateDoc(doc(db, 'exam_sessions', sessionId), {
+            status: 'locked',
+            warningsCount: nextCount,
+            lastViolationReason: entry,
+            answeredCount: answeredCountRef.current,
+            remainingSeconds: remainingRef.current,
+            mcAnswers: mcAnswersRef.current,
+            essayAnswers: cleanEssays,
+            updatedAt: serverTimestamp(),
+          });
+        } catch (err) {
+          handleFirestoreError(err, OperationType.UPDATE, `exam_sessions/${sessionId}`);
+        }
       } else {
         setProctorModalMsg(
           `${reason}. Peringatan ke-${nextCount} dari batas maksimal ${exam.maxWarnings} kali.`
         );
       }
-
-      try {
-        await updateDoc(doc(db, 'exam_sessions', sessionId), {
-          status: nextStatus,
-          warningsCount: nextCount,
-          lastViolationReason: entry,
-          answeredCount: answeredCountRef.current,
-          remainingSeconds: remainingRef.current,
-          updatedAt: serverTimestamp(),
-        });
-      } catch (err) {
-        handleFirestoreError(err, OperationType.UPDATE, `exam_sessions/${sessionId}`);
-      }
     },
-    [exam, sessionId]
+    [exam, sessionId, buildCleanEssayAnswers]
   );
 
   useEffect(() => {
@@ -337,6 +504,58 @@ export function StudentExamPortal({
     };
   }, [stage, recordProctorViolation]);
 
+  const handleCheckUnlockStatus = async () => {
+    if (!sessionId || checkingLock) return;
+    setCheckingLock(true);
+    setStatusMessage(null);
+    try {
+      const snap = await getDoc(doc(db, 'exam_sessions', sessionId));
+      if (!snap.exists()) {
+        setStatusMessage('Data sesi tidak ditemukan.');
+        return;
+      }
+      const data = snap.data() as ExamSessionRecord;
+      if (data.status === 'submitted') {
+        const subSnap = await getDoc(doc(db, 'submissions', sessionId));
+        if (subSnap.exists()) {
+          setSubmission(subSnap.data() as SubmissionRecord);
+          setStage('result');
+        }
+        return;
+      }
+      if (data.status === 'in_progress' || data.status === 'flagged') {
+        setWarningsCount(data.warningsCount);
+        setStage('exam');
+      } else {
+        setStatusMessage('Sesi masih terkunci. Silakan minta Bapak/Ibu Guru membuka kunci.');
+      }
+    } catch {
+      setStatusMessage('Gagal memeriksa status kunci. Periksa koneksi internet.');
+    } finally {
+      setCheckingLock(false);
+    }
+  };
+
+  const handleRefreshGrade = async () => {
+    if (!sessionId || refreshingGrade) return;
+    setRefreshingGrade(true);
+    setStatusMessage(null);
+    try {
+      const subSnap = await getDoc(doc(db, 'submissions', sessionId));
+      if (subSnap.exists()) {
+        const latest = subSnap.data() as SubmissionRecord;
+        setSubmission(latest);
+        if (latest.gradingStatus === 'needs_essay_review') {
+          setStatusMessage('Nilai essay masih menunggu koreksi guru.');
+        }
+      }
+    } catch {
+      setStatusMessage('Gagal memperbarui nilai terbaru.');
+    } finally {
+      setRefreshingGrade(false);
+    }
+  };
+
   const handleStudentLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     const cleanNisn = nisnInput.trim();
@@ -351,6 +570,30 @@ export function StudentExamPortal({
       return;
     }
 
+    // Check matching active session already in localStorage (0 Firestore reads)
+    const cachedActive = readLocalJson<CachedActiveSession>(ACTIVE_SESSION_STORAGE_KEY);
+    if (
+      cachedActive &&
+      cachedActive.student?.nisn === cleanNisn &&
+      cachedActive.exam?.accessCode === cleanCode &&
+      (cachedActive.stage === 'result' || cachedActive.questions?.length > 0)
+    ) {
+      setStudent(cachedActive.student);
+      setExam(cachedActive.exam);
+      setQuestions(cachedActive.questions || []);
+      setSessionId(cachedActive.sessionId);
+      setCurrentIdx(cachedActive.currentIdx || 0);
+      setMcAnswers(cachedActive.mcAnswers || {});
+      setEssayAnswers(cachedActive.essayAnswers || {});
+      setFlaggedQuestions(cachedActive.flaggedQuestions || {});
+      setRemainingSeconds(cachedActive.remainingSeconds || 0);
+      setWarningsCount(cachedActive.warningsCount || 0);
+      setViolationEvents(cachedActive.violationEvents || []);
+      setSubmission(cachedActive.submission || null);
+      setStage(cachedActive.stage);
+      return;
+    }
+
     setLoginLoading(true);
     setLoginError(null);
 
@@ -362,71 +605,139 @@ export function StudentExamPortal({
       }
       const studentData = stuSnap.data() as StudentRecord;
 
-      const codeSnap = await getDoc(doc(db, 'exam_codes', cleanCode));
-      if (!codeSnap.exists()) {
-        setLoginError('Kode sesi ujian tidak ditemukan. Periksa kembali kode dari guru.');
-        return;
-      }
-      const codeData = codeSnap.data() as { examId: string; status: string };
-      if (codeData.status !== 'active') {
-        setLoginError('Sesi ujian ini belum dibuka atau sudah ditutup oleh guru.');
-        return;
+      const cachedCodeMap = readLocalJson<{ examId: string; status: string }>(
+        getCodeMapCacheKey(cleanCode)
+      );
+      let targetExamId = cachedCodeMap?.examId || '';
+      if (!targetExamId) {
+        const codeSnap = await getDoc(doc(db, 'exam_codes', cleanCode));
+        if (!codeSnap.exists()) {
+          setLoginError('Kode sesi ujian tidak ditemukan. Periksa kembali kode dari guru.');
+          return;
+        }
+        const codeData = codeSnap.data() as { examId: string; status: string };
+        if (codeData.status !== 'active') {
+          setLoginError('Sesi ujian ini belum dibuka atau sudah ditutup oleh guru.');
+          return;
+        }
+        targetExamId = codeData.examId;
+        writeLocalJson(getCodeMapCacheKey(cleanCode), {
+          examId: targetExamId,
+          status: codeData.status,
+        });
       }
 
-      const examSnap = await getDoc(doc(db, 'exams', codeData.examId));
-      if (!examSnap.exists()) {
-        setLoginError('Data ujian tidak ditemukan.');
-        return;
-      }
-      const examData = examSnap.data() as ExamRecord;
-      if (examData.status !== 'active') {
-        setLoginError('Ujian sedang tidak aktif.');
-        return;
+      // 1-Read exam + questions from localStorage cache OR single Firestore doc `exams/{examId}`
+      let examData: ExamRecord | null = null;
+      let loadedQuestions: QuestionRecord[] = [];
+      const cachedExam = readLocalJson<CachedExamPayload>(getExamCacheKey(targetExamId));
+      if (
+        cachedExam &&
+        cachedExam.exam?.status === 'active' &&
+        Array.isArray(cachedExam.questions) &&
+        cachedExam.questions.length > 0
+      ) {
+        examData = cachedExam.exam;
+        loadedQuestions = sortQuestions(cachedExam.questions);
+      } else {
+        const examSnap = await getDoc(doc(db, 'exams', targetExamId));
+        if (!examSnap.exists()) {
+          removeLocalKey(getCodeMapCacheKey(cleanCode));
+          setLoginError('Data ujian tidak ditemukan.');
+          return;
+        }
+        examData = examSnap.data() as ExamRecord;
+        if (examData.status !== 'active') {
+          setLoginError('Ujian sedang tidak aktif.');
+          return;
+        }
+
+        if (Array.isArray(examData.questions) && examData.questions.length > 0) {
+          loadedQuestions = sortQuestions(examData.questions);
+        } else {
+          // Legacy fallback if an older exam hasn't embedded its questions array yet
+          const qSnap = await getDocs(
+            query(
+              collection(db, 'exams', examData.id, 'questions'),
+              orderBy('order', 'asc'),
+              limit(100)
+            )
+          );
+          loadedQuestions = sortQuestions(qSnap.docs.map((d) => d.data() as QuestionRecord));
+        }
+
+        if (loadedQuestions.length === 0) {
+          setLoginError('Soal untuk ujian ini belum tersedia. Hubungi Bapak/Ibu Guru.');
+          return;
+        }
+
+        writeLocalJson(getExamCacheKey(examData.id), {
+          exam: examData,
+          questions: loadedQuestions,
+          cachedAt: Date.now(),
+        });
       }
 
       const detSessionId = `${examData.id}__${studentData.nisn}`;
       setStudent(studentData);
       setExam(examData);
+      setQuestions(loadedQuestions);
       setSessionId(detSessionId);
 
       // Check if already submitted
       const subSnap = await getDoc(doc(db, 'submissions', detSessionId));
       if (subSnap.exists()) {
-        setSubmission(subSnap.data() as SubmissionRecord);
+        const existingSub = subSnap.data() as SubmissionRecord;
+        setSubmission(existingSub);
         setStage('result');
+        persistSessionToLocalStorage({
+          stage: 'result',
+          student: studentData,
+          exam: examData,
+          questions: loadedQuestions,
+          sessionId: detSessionId,
+          submission: existingSub,
+        });
         return;
       }
-
-      // Fetch questions
-      const qSnap = await getDocs(
-        query(
-          collection(db, 'exams', examData.id, 'questions'),
-          orderBy('order', 'asc'),
-          limit(100)
-        )
-      );
-      const loadedQuestions = qSnap.docs.map((d) => d.data() as QuestionRecord);
-      if (loadedQuestions.length === 0) {
-        setLoginError('Soal untuk ujian ini belum tersedia. Hubungi Bapak/Ibu Guru.');
-        return;
-      }
-      setQuestions(loadedQuestions);
 
       // Check existing proctor session
       const existingSessionSnap = await getDoc(doc(db, 'exam_sessions', detSessionId));
       if (existingSessionSnap.exists()) {
         const sess = existingSessionSnap.data() as ExamSessionRecord;
-        setWarningsCount(sess.warningsCount);
-        setRemainingSeconds(sess.remainingSeconds > 0 ? sess.remainingSeconds : examData.durationMinutes * 60);
-        if (sess.status === 'locked') {
-          setStage('locked');
-          return;
-        }
-        setStage('exam');
+        const initMc = sess.mcAnswers || {};
+        const initEssay = sess.essayAnswers || {};
+        const initWarnings = sess.warningsCount || 0;
+        const initSeconds =
+          sess.remainingSeconds > 0 ? sess.remainingSeconds : examData.durationMinutes * 60;
+        const nextStage: 'exam' | 'locked' = sess.status === 'locked' ? 'locked' : 'exam';
+
+        setMcAnswers(initMc);
+        setEssayAnswers(initEssay);
+        setWarningsCount(initWarnings);
+        setRemainingSeconds(initSeconds);
+        setStage(nextStage);
+
+        persistSessionToLocalStorage({
+          stage: nextStage,
+          student: studentData,
+          exam: examData,
+          questions: loadedQuestions,
+          sessionId: detSessionId,
+          mcAnswers: initMc,
+          essayAnswers: initEssay,
+          remainingSeconds: initSeconds,
+          warningsCount: initWarnings,
+        });
       } else {
         const initSeconds = examData.durationMinutes * 60;
+        setMcAnswers({});
+        setEssayAnswers({});
+        setFlaggedQuestions({});
         setWarningsCount(0);
+        setViolationEvents([]);
         setRemainingSeconds(initSeconds);
+
         await setDoc(doc(db, 'exam_sessions', detSessionId), {
           sessionId: detSessionId,
           examId: examData.id,
@@ -442,10 +753,26 @@ export function StudentExamPortal({
           answeredCount: 0,
           totalQuestions: loadedQuestions.length,
           remainingSeconds: initSeconds,
+          mcAnswers: {},
+          essayAnswers: {},
           startedAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
+
         setStage('exam');
+        persistSessionToLocalStorage({
+          stage: 'exam',
+          student: studentData,
+          exam: examData,
+          questions: loadedQuestions,
+          sessionId: detSessionId,
+          mcAnswers: {},
+          essayAnswers: {},
+          flaggedQuestions: {},
+          remainingSeconds: initSeconds,
+          warningsCount: 0,
+          violationEvents: [],
+        });
       }
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
@@ -456,6 +783,18 @@ export function StudentExamPortal({
       }
     } finally {
       setLoginLoading(false);
+    }
+  };
+
+  const handleDownloadStudentPdf = () => {
+    if (!submission || !exam) return;
+    setPdfError(null);
+    try {
+      const result = downloadStudentReportPdf(submission, exam.passingGrade, crestImg.src);
+      setPdfPreview(result);
+    } catch (error) {
+      console.error('Gagal membuat PDF siswa:', error);
+      setPdfError('Gagal membuat dokumen PDF rapor siswa. Silakan coba lagi.');
     }
   };
 
@@ -473,6 +812,7 @@ export function StudentExamPortal({
                     alt="Lambang SD BOPKRI Gondolayu"
                     width={48}
                     height={48}
+                    unoptimized
                     referrerPolicy="no-referrer"
                     className="w-full h-full object-cover"
                   />
@@ -494,6 +834,7 @@ export function StudentExamPortal({
                   alt="Bogo si Burung Hantu Exambogo"
                   width={80}
                   height={80}
+                  unoptimized
                   referrerPolicy="no-referrer"
                   className="w-full h-full object-cover"
                 />
@@ -608,9 +949,23 @@ export function StudentExamPortal({
           <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-600 space-y-1">
             <p className="font-semibold text-slate-800">Langkah Selanjutnya</p>
             <p>
-              Silakan angkat tangan atau hubungi Bapak/Ibu Guru. Layar ini akan otomatis terbuka kembali saat guru mengizinkan dari Dashboard Guru.
+              Silakan angkat tangan atau hubungi Bapak/Ibu Guru. Setelah guru membuka kunci dari Dashboard Guru, tekan tombol di bawah untuk melanjutkan ujian.
             </p>
           </div>
+
+          {statusMessage && (
+            <p className="text-xs font-medium text-amber-700">{statusMessage}</p>
+          )}
+
+          <button
+            type="button"
+            disabled={checkingLock}
+            onClick={() => void handleCheckUnlockStatus()}
+            className="inline-flex items-center justify-center gap-2 px-6 py-2.5 rounded-xl bg-blue-700 text-white text-sm font-semibold hover:bg-blue-800 transition-colors cursor-pointer disabled:opacity-60"
+          >
+            <RefreshCw className={`w-4 h-4 ${checkingLock ? 'animate-spin' : ''}`} />
+            {checkingLock ? 'Memeriksa...' : 'Periksa Status Kunci'}
+          </button>
         </div>
       </section>
     );
@@ -629,6 +984,7 @@ export function StudentExamPortal({
                   alt="Mascot Exambogo"
                   width={64}
                   height={64}
+                  unoptimized
                   referrerPolicy="no-referrer"
                   className="w-full h-full object-cover"
                 />
@@ -687,7 +1043,7 @@ export function StudentExamPortal({
               </p>
               <p className="text-xs text-slate-500 mt-0.5">
                 {submission.gradingStatus === 'needs_essay_review'
-                  ? 'Akan diperbarui otomatis setelah dikoreksi'
+                  ? 'Periksa setelah guru selesai mengoreksi'
                   : 'Penilaian essay selesai'}
               </p>
             </div>
@@ -702,10 +1058,21 @@ export function StudentExamPortal({
             </div>
           </div>
 
+          {statusMessage && (
+            <p className="text-xs font-medium text-amber-700">{statusMessage}</p>
+          )}
+
+          {pdfError && (
+            <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs text-red-700">
+              {pdfError}
+            </div>
+          )}
+
           <div className="flex flex-col sm:flex-row items-center justify-between gap-3 pt-2">
             <button
               type="button"
               onClick={() => {
+                removeLocalKey(ACTIVE_SESSION_STORAGE_KEY);
                 setStage('login');
                 setStudent(null);
                 setExam(null);
@@ -713,24 +1080,43 @@ export function StudentExamPortal({
                 setQuestions([]);
                 setMcAnswers({});
                 setEssayAnswers({});
+                setFlaggedQuestions({});
                 setNisnInput('');
                 setCodeInput('');
+                setPdfPreview(null);
+                setStatusMessage(null);
               }}
               className="w-full sm:w-auto px-5 py-2.5 rounded-xl border border-slate-300 text-sm font-medium text-slate-700 hover:bg-slate-50 transition-colors cursor-pointer"
             >
-              Selesai & Kembali
+              Selesai &amp; Kembali
             </button>
 
-            <button
-              type="button"
-              onClick={() => downloadStudentReportPdf(submission, exam.passingGrade, crestImg.src)}
-              className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-6 py-2.5 rounded-xl bg-blue-700 text-white text-sm font-semibold hover:bg-blue-800 transition-colors cursor-pointer"
-            >
-              <FileDown className="w-4 h-4" />
-              Unduh Laporan PDF
-            </button>
+            <div className="w-full sm:w-auto flex flex-wrap items-center gap-2.5">
+              {submission.gradingStatus === 'needs_essay_review' && (
+                <button
+                  type="button"
+                  disabled={refreshingGrade}
+                  onClick={() => void handleRefreshGrade()}
+                  className="flex-1 sm:flex-none inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl border border-slate-300 bg-white text-slate-700 text-sm font-medium hover:bg-slate-50 cursor-pointer disabled:opacity-60"
+                >
+                  <RefreshCw className={`w-4 h-4 ${refreshingGrade ? 'animate-spin' : ''}`} />
+                  Perbarui Nilai Essay
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={handleDownloadStudentPdf}
+                className="flex-1 sm:flex-none inline-flex items-center justify-center gap-2 px-6 py-2.5 rounded-xl bg-blue-700 text-white text-sm font-semibold hover:bg-blue-800 transition-colors cursor-pointer"
+              >
+                <FileDown className="w-4 h-4" />
+                Unduh Laporan PDF
+              </button>
+            </div>
           </div>
         </div>
+
+        <PdfPreviewModal pdf={pdfPreview} onClose={() => setPdfPreview(null)} />
       </section>
     );
   }
@@ -830,6 +1216,19 @@ export function StudentExamPortal({
           <p className="text-lg leading-relaxed text-slate-900 font-medium">
             {currentQ.prompt}
           </p>
+
+          {isSafeImageUrl(currentQ.imageUrl) && (
+            <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 flex justify-center">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img
+                src={currentQ.imageUrl}
+                alt={`Ilustrasi soal nomor ${currentIdx + 1}`}
+                loading="lazy"
+                referrerPolicy="no-referrer"
+                className="max-h-72 w-auto rounded-lg object-contain"
+              />
+            </div>
+          )}
 
           {currentQ.type === 'mc' ? (
             <div className="space-y-3">
@@ -979,7 +1378,7 @@ export function StudentExamPortal({
             className="w-full inline-flex items-center justify-center gap-2 px-5 py-3 rounded-xl bg-emerald-600 text-white text-sm font-semibold hover:bg-emerald-700 transition-colors cursor-pointer disabled:opacity-60"
           >
             <Send className="w-4 h-4" />
-            Selesai & Kumpulkan
+            Selesai &amp; Kumpulkan
           </button>
         </aside>
       </div>

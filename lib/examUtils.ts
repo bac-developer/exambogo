@@ -1,4 +1,4 @@
-import jsPDF from 'jspdf';
+import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import {
   ExamRecord,
@@ -7,6 +7,114 @@ import {
   SCHOOL_NAME,
   SubmissionRecord,
 } from './types';
+
+export interface GeneratedPdfResult {
+  fileName: string;
+  title: string;
+  blobUrl: string;
+}
+
+const crestDataUrlCache = new Map<string, string>();
+const crestPendingCache = new Set<string>();
+
+/**
+ * Validates that an external or local image URL uses a safe https:// or relative / path.
+ */
+export function isSafeImageUrl(url?: string): boolean {
+  if (!url || typeof url !== 'string') return false;
+  const trimmed = url.trim();
+  if (!trimmed || trimmed.length > 500) return false;
+  if (trimmed.startsWith('https://')) return true;
+  if (trimmed.startsWith('/') && !trimmed.startsWith('//')) return true;
+  return false;
+}
+
+/**
+ * Preloads the school crest image synchronously into memory so PDF downloads
+ * execute within the user click activation gesture (required inside sandboxed iframes).
+ */
+export function preloadCrestImage(src?: string): void {
+  if (!src || typeof window === 'undefined') return;
+  if (crestDataUrlCache.has(src) || crestPendingCache.has(src)) return;
+
+  crestPendingCache.add(src);
+  const img = new Image();
+  img.crossOrigin = 'anonymous';
+  img.onload = () => {
+    try {
+      const canvas = document.createElement('canvas');
+      canvas.width = img.width || 128;
+      canvas.height = img.height || 128;
+      const ctx = canvas.getContext('2d');
+      if (ctx) {
+        ctx.drawImage(img, 0, 0);
+        const dataUrl = canvas.toDataURL('image/jpeg', 0.9);
+        crestDataUrlCache.set(src, dataUrl);
+      }
+    } catch {
+      // Ignore canvas taint/decode failures; PDF still renders cleanly without image
+    } finally {
+      crestPendingCache.delete(src);
+    }
+  };
+  img.onerror = () => {
+    crestPendingCache.delete(src);
+  };
+  img.src = src;
+}
+
+function getCachedCrestDataUrl(src?: string): string | null {
+  if (!src) return null;
+  const cached = crestDataUrlCache.get(src);
+  if (cached) return cached;
+  preloadCrestImage(src);
+  return null;
+}
+
+export function toSafePdfText(value: unknown, fallback = '-'): string {
+  if (value === null || value === undefined) return fallback;
+  const str = String(value)
+    .replace(/[\u2013\u2014]/g, '-')
+    .replace(/[\u2018\u2019]/g, "'")
+    .replace(/[\u201C\u201D]/g, '"')
+    .replace(/\u00B7/g, '|')
+    .replace(/[^\x20-\x7E\xA0-\xFF\n]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return str || fallback;
+}
+
+function sanitizeFilePart(value: string): string {
+  const cleaned = value
+    .replace(/[^a-zA-Z0-9_\-]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 48);
+  return cleaned || 'Exambogo';
+}
+
+function finalizePdfDownload(
+  doc: jsPDF,
+  fileName: string,
+  title: string
+): GeneratedPdfResult {
+  const blob = doc.output('blob');
+  const blobUrl = URL.createObjectURL(blob);
+
+  try {
+    const link = document.createElement('a');
+    link.href = blobUrl;
+    link.download = fileName;
+    link.rel = 'noopener';
+    link.style.display = 'none';
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+  } catch {
+    // Sandboxed iframe may suppress direct anchor download; PdfPreviewModal provides manual fallback
+  }
+
+  return { fileName, title, blobUrl };
+}
 
 export async function hashMcAnswer(
   examId: string,
@@ -33,8 +141,9 @@ export function formatTimer(totalSeconds: number): string {
 }
 
 export function formatDurationText(totalSeconds: number): string {
-  const mins = Math.floor(totalSeconds / 60);
-  const secs = totalSeconds % 60;
+  const safeSeconds = Math.max(0, Math.floor(totalSeconds || 0));
+  const mins = Math.floor(safeSeconds / 60);
+  const secs = safeSeconds % 60;
   if (mins === 0) return `${secs} detik`;
   return `${mins} menit ${secs} detik`;
 }
@@ -87,56 +196,33 @@ export async function evaluateSubmissionScores(
   return { mcScore, mcMaxScore, essayMaxScore, finalScore, hasEssay };
 }
 
-async function loadImageAsDataUrl(src: string): Promise<string | null> {
-  try {
-    const img = new Image();
-    img.crossOrigin = 'anonymous';
-    await new Promise<void>((resolve, reject) => {
-      img.onload = () => resolve();
-      img.onerror = () => reject(new Error('Image load failed'));
-      img.src = src;
-    });
-    const canvas = document.createElement('canvas');
-    canvas.width = img.width;
-    canvas.height = img.height;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return null;
-    ctx.drawImage(img, 0, 0);
-    return canvas.toDataURL('image/jpeg', 0.9);
-  } catch {
-    return null;
-  }
-}
-
-export async function downloadStudentReportPdf(
+export function downloadStudentReportPdf(
   submission: SubmissionRecord,
   passingGrade = 70,
   crestSrc?: string
-): Promise<void> {
+): GeneratedPdfResult {
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+  const crestDataUrl = getCachedCrestDataUrl(crestSrc);
+  const textX = crestDataUrl ? 42 : 14;
 
   // Header band
   doc.setFillColor(29, 78, 216);
   doc.rect(0, 0, 210, 34, 'F');
 
-  if (crestSrc) {
-    const dataUrl = await loadImageAsDataUrl(crestSrc);
-    if (dataUrl) {
-      doc.addImage(dataUrl, 'JPEG', 14, 6, 22, 22);
-    }
+  if (crestDataUrl) {
+    doc.addImage(crestDataUrl, 'JPEG', 14, 6, 22, 22);
   }
 
   doc.setTextColor(255, 255, 255);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(16);
-  doc.text('EXAMBOGO — LAPORAN HASIL UJIAN', crestSrc ? 42 : 14, 14);
+  doc.text('EXAMBOGO - LAPORAN HASIL UJIAN', textX, 14);
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(10.5);
-  doc.text(`${SCHOOL_NAME} · Yogyakarta`, crestSrc ? 42 : 14, 21);
+  doc.text(`${SCHOOL_NAME} | Yogyakarta`, textX, 21);
   doc.setFontSize(9);
-  doc.text('Dokumen Resmi Laporan Nilai & Catatan Pengawas Otomatis', crestSrc ? 42 : 14, 27);
+  doc.text('Dokumen Resmi Laporan Nilai & Catatan Pengawas Otomatis', textX, 27);
 
-  // Student Info Table
   const passed = submission.finalScore >= passingGrade;
   const gradingLabel =
     submission.gradingStatus === 'needs_essay_review'
@@ -151,31 +237,30 @@ export async function downloadStudentReportPdf(
     headStyles: { fillColor: [241, 245, 249], textColor: [15, 23, 42], fontStyle: 'bold' },
     styles: { fontSize: 9.5, cellPadding: 3 },
     body: [
-      ['Nama Lengkap Siswa', submission.studentName, 'NISN', submission.studentNisn],
-      ['Kelas', submission.studentKelas, 'Mata Pelajaran', submission.subject],
-      ['Nama Ujian', submission.examTitle, 'Durasi Pengerjaan', formatDurationText(submission.durationUsedSeconds)],
-      ['Status Penilaian', gradingLabel, 'Peringatan Pengawas', `${submission.warningsCount} kali`],
+      ['Nama Lengkap Siswa', toSafePdfText(submission.studentName), 'NISN', toSafePdfText(submission.studentNisn)],
+      ['Kelas', toSafePdfText(submission.studentKelas), 'Mata Pelajaran', toSafePdfText(submission.subject)],
+      ['Nama Ujian', toSafePdfText(submission.examTitle), 'Durasi Pengerjaan', formatDurationText(submission.durationUsedSeconds)],
+      ['Status Penilaian', gradingLabel, 'Peringatan Pengawas', `${submission.warningsCount || 0} kali`],
     ],
   });
 
   const afterInfoY = (doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY ?? 90;
 
-  // Score Summary Table
   autoTable(doc, {
     startY: afterInfoY + 8,
     head: [['Komponen Penilaian', 'Skor Diperoleh', 'Skor Maksimal', 'Keterangan']],
     body: [
       [
         'Pilihan Ganda (Otomatis)',
-        String(submission.mcScore),
-        String(submission.mcMaxScore),
+        String(submission.mcScore ?? 0),
+        String(submission.mcMaxScore ?? 0),
         'Dinilai langsung oleh sistem',
       ],
       [
         'Uraian / Essay',
-        String(submission.essayScore),
-        String(submission.essayMaxScore),
-        submission.essayMaxScore === 0
+        String(submission.essayScore ?? 0),
+        String(submission.essayMaxScore ?? 0),
+        (submission.essayMaxScore ?? 0) === 0
           ? 'Tidak ada soal essay'
           : submission.gradingStatus === 'needs_essay_review'
             ? 'Belum dinilai guru'
@@ -183,7 +268,7 @@ export async function downloadStudentReportPdf(
       ],
       [
         'Nilai Akhir (Skala 100)',
-        String(submission.finalScore),
+        String(submission.finalScore ?? 0),
         '100',
         gradingLabel,
       ],
@@ -194,7 +279,6 @@ export async function downloadStudentReportPdf(
 
   const afterScoreY = (doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY ?? 150;
 
-  // Proctor Log
   doc.setTextColor(15, 23, 42);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(11);
@@ -202,10 +286,11 @@ export async function downloadStudentReportPdf(
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(9.5);
 
-  if (submission.violationEvents.length === 0) {
+  const violations = Array.isArray(submission.violationEvents) ? submission.violationEvents : [];
+  if (violations.length === 0) {
     doc.text('Tidak ditemukan pelanggaran perpindahan tab atau jendela selama ujian berlangsung.', 14, afterScoreY + 17);
   } else {
-    const eventsBody = submission.violationEvents.map((ev, idx) => [String(idx + 1), ev]);
+    const eventsBody = violations.map((ev, idx) => [String(idx + 1), toSafePdfText(ev)]);
     autoTable(doc, {
       startY: afterScoreY + 14,
       head: [['No', 'Catatan Kejadian']],
@@ -219,40 +304,50 @@ export async function downloadStudentReportPdf(
   doc.setFontSize(8.5);
   doc.setTextColor(100, 116, 139);
   doc.text(
-    `Dicetak otomatis oleh Exambogo · ${SCHOOL_NAME} · ${new Date().toLocaleDateString('id-ID', { dateStyle: 'long' })}`,
+    toSafePdfText(
+      `Dicetak otomatis oleh Exambogo | ${SCHOOL_NAME} | ${new Date().toLocaleDateString('id-ID', { dateStyle: 'long' })}`
+    ),
     14,
     pageHeight - 12
   );
 
-  doc.save(`Rapor_Exambogo_${submission.studentNisn}_${submission.studentName.replace(/\s+/g, '_')}.pdf`);
+  const fileName = `Rapor_Exambogo_${sanitizeFilePart(submission.studentNisn)}_${sanitizeFilePart(submission.studentName)}.pdf`;
+  return finalizePdfDownload(doc, fileName, `Rapor Ujian: ${submission.studentName}`);
 }
 
-export async function downloadClassAnalyticsPdf(
+export function downloadClassAnalyticsPdf(
   exam: ExamRecord,
   submissions: SubmissionRecord[],
   crestSrc?: string
-): Promise<void> {
+): GeneratedPdfResult {
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+  const crestDataUrl = getCachedCrestDataUrl(crestSrc);
+  const textX = crestDataUrl ? 42 : 14;
 
   doc.setFillColor(29, 78, 216);
   doc.rect(0, 0, 210, 34, 'F');
 
-  if (crestSrc) {
-    const dataUrl = await loadImageAsDataUrl(crestSrc);
-    if (dataUrl) {
-      doc.addImage(dataUrl, 'JPEG', 14, 6, 22, 22);
-    }
+  if (crestDataUrl) {
+    doc.addImage(crestDataUrl, 'JPEG', 14, 6, 22, 22);
   }
 
   doc.setTextColor(255, 255, 255);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(15);
-  doc.text('REKAPITULASI & ANALITIK NILAI UJIAN', crestSrc ? 42 : 14, 14);
+  doc.text('REKAPITULASI & ANALITIK NILAI UJIAN', textX, 14);
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(10);
-  doc.text(`${SCHOOL_NAME} · ${exam.title} (${exam.subject} — Kelas ${exam.kelas})`, crestSrc ? 42 : 14, 21);
+  doc.text(
+    toSafePdfText(`${SCHOOL_NAME} | ${exam.title} (${exam.subject} - Kelas ${exam.kelas})`),
+    textX,
+    21
+  );
   doc.setFontSize(9);
-  doc.text(`Kode Sesi: ${exam.accessCode} · KKM: ${exam.passingGrade} · Durasi: ${exam.durationMinutes} menit`, crestSrc ? 42 : 14, 27);
+  doc.text(
+    toSafePdfText(`Kode Sesi: ${exam.accessCode} | KKM: ${exam.passingGrade} | Durasi: ${exam.durationMinutes} menit`),
+    textX,
+    27
+  );
 
   const count = submissions.length;
   const avg = count > 0
@@ -284,9 +379,9 @@ export async function downloadClassAnalyticsPdf(
     .sort((a, b) => b.finalScore - a.finalScore)
     .map((s, idx) => [
       String(idx + 1),
-      s.studentNisn,
-      s.studentName,
-      s.studentKelas,
+      toSafePdfText(s.studentNisn),
+      toSafePdfText(s.studentName),
+      toSafePdfText(s.studentKelas),
       `${s.mcScore}/${s.mcMaxScore}`,
       s.essayMaxScore > 0 ? `${s.essayScore}/${s.essayMaxScore}` : '-',
       String(s.finalScore),
@@ -310,10 +405,99 @@ export async function downloadClassAnalyticsPdf(
   doc.setFontSize(8.5);
   doc.setTextColor(100, 116, 139);
   doc.text(
-    `Dicetak oleh Guru (${exam.teacherName}) via Exambogo · ${new Date().toLocaleDateString('id-ID', { dateStyle: 'long' })}`,
+    toSafePdfText(
+      `Dicetak oleh Guru (${exam.teacherName}) via Exambogo | ${new Date().toLocaleDateString('id-ID', { dateStyle: 'long' })}`
+    ),
     14,
     pageHeight - 12
   );
 
-  doc.save(`Analitik_Exambogo_${exam.accessCode}_${exam.kelas}.pdf`);
+  const fileName = `Analitik_Exambogo_${sanitizeFilePart(exam.accessCode)}_${sanitizeFilePart(exam.kelas)}.pdf`;
+  return finalizePdfDownload(doc, fileName, `Rekap Analitik: ${exam.title}`);
+}
+
+export function downloadAllGradesRecapPdf(
+  submissions: SubmissionRecord[],
+  exams: ExamRecord[],
+  teacherName: string,
+  filterTitle = 'Semua Ujian',
+  crestSrc?: string
+): GeneratedPdfResult {
+  const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
+  const crestDataUrl = getCachedCrestDataUrl(crestSrc);
+  const textX = crestDataUrl ? 42 : 14;
+
+  doc.setFillColor(29, 78, 216);
+  doc.rect(0, 0, 297, 32, 'F');
+
+  if (crestDataUrl) {
+    doc.addImage(crestDataUrl, 'JPEG', 14, 5, 22, 22);
+  }
+
+  doc.setTextColor(255, 255, 255);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(15);
+  doc.text('REKAPITULASI NILAI SISWA - EXAMBOGO', textX, 13);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(10);
+  doc.text(toSafePdfText(`${SCHOOL_NAME} | Cakupan: ${filterTitle}`), textX, 20);
+  doc.setFontSize(9);
+  doc.text(
+    toSafePdfText(`Guru Pengampu: ${teacherName} | Total Data: ${submissions.length} siswa`),
+    textX,
+    26
+  );
+
+  const examMap = new Map<string, ExamRecord>();
+  for (const ex of exams) {
+    examMap.set(ex.id, ex);
+  }
+
+  const rows = submissions
+    .slice()
+    .sort((a, b) => b.finalScore - a.finalScore)
+    .map((s, idx) => {
+      const kkm = examMap.get(s.examId)?.passingGrade ?? 75;
+      const statusLabel =
+        s.gradingStatus === 'needs_essay_review'
+          ? 'Perlu Koreksi Essay'
+          : s.finalScore >= kkm
+            ? `Tuntas (KKM ${kkm})`
+            : `Remedial (KKM ${kkm})`;
+
+      return [
+        String(idx + 1),
+        toSafePdfText(s.studentNisn),
+        toSafePdfText(s.studentName),
+        toSafePdfText(s.studentKelas),
+        toSafePdfText(s.examTitle),
+        `${s.mcScore}/${s.mcMaxScore}`,
+        s.essayMaxScore > 0 ? `${s.essayScore}/${s.essayMaxScore}` : '-',
+        String(s.finalScore),
+        `${s.warningsCount}x`,
+        statusLabel,
+      ];
+    });
+
+  autoTable(doc, {
+    startY: 38,
+    head: [['No', 'NISN', 'Nama Siswa', 'Kelas', 'Ujian', 'PG', 'Essay', 'Nilai Akhir', 'Pengawas', 'Status']],
+    body: rows.length > 0 ? rows : [['-', '-', 'Belum ada data nilai siswa', '-', '-', '-', '-', '-', '-', '-']],
+    headStyles: { fillColor: [30, 64, 175], textColor: [255, 255, 255] },
+    styles: { fontSize: 8.5, cellPadding: 2.5 },
+  });
+
+  const pageHeight = doc.internal.pageSize.getHeight();
+  doc.setFontSize(8.5);
+  doc.setTextColor(100, 116, 139);
+  doc.text(
+    toSafePdfText(
+      `Dicetak oleh ${teacherName} via Exambogo | ${SCHOOL_NAME} | ${new Date().toLocaleDateString('id-ID', { dateStyle: 'long' })}`
+    ),
+    14,
+    pageHeight - 10
+  );
+
+  const fileName = `Rekap_Nilai_Exambogo_${sanitizeFilePart(filterTitle)}.pdf`;
+  return finalizePdfDownload(doc, fileName, `Rekap Nilai: ${filterTitle}`);
 }
