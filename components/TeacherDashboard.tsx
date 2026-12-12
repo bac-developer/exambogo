@@ -8,7 +8,9 @@ import {
   CheckCircle2,
   Clock,
   Database,
+  Download,
   FileDown,
+  FileSpreadsheet,
   FileText,
   Lock,
   LogIn,
@@ -20,6 +22,7 @@ import {
   ShieldCheck,
   Trash2,
   Unlock,
+  Upload,
   UserCheck,
   UserX,
   Users,
@@ -74,6 +77,13 @@ import {
   preloadCrestImage,
 } from '@/lib/examUtils';
 import { seedSampleSchoolData } from '@/lib/seedData';
+import {
+  downloadQuestionTemplate,
+  downloadStudentTemplate,
+  ImportRowError,
+  parseQuestionsFile,
+  parseStudentsFile,
+} from '@/lib/spreadsheetImport';
 import { PdfPreviewModal } from './PdfPreviewModal';
 import crestImg from '@/src/assets/images/badge_bopkri_crest_1796906658807.jpg';
 
@@ -186,6 +196,21 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
   const [editStudentKelas, setEditStudentKelas] = useState('1.1');
   const [editStudentError, setEditStudentError] = useState<string | null>(null);
   const [savingEditStudent, setSavingEditStudent] = useState(false);
+
+  // Bulk Upload CSV / Excel (Students & Questions)
+  const [importingStudents, setImportingStudents] = useState(false);
+  const [studentImportFeedback, setStudentImportFeedback] = useState<{
+    type: 'success' | 'error';
+    message: string;
+    rowErrors?: ImportRowError[];
+  } | null>(null);
+
+  const [importingQuestions, setImportingQuestions] = useState(false);
+  const [questionImportFeedback, setQuestionImportFeedback] = useState<{
+    type: 'success' | 'error';
+    message: string;
+    rowErrors?: ImportRowError[];
+  } | null>(null);
 
   const uid = user?.uid;
   const isVerified = Boolean(user?.emailVerified);
@@ -571,6 +596,235 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
       await fetchDashboardData();
     } catch (error) {
       handleFirestoreError(error, OperationType.DELETE, `students/${nisn}`);
+    }
+  };
+
+  const handleUploadStudentsFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !user) return;
+
+    setImportingStudents(true);
+    setStudentImportFeedback(null);
+    try {
+      const fallbackKelas =
+        dashboardKelasFilter !== 'all'
+          ? dashboardKelasFilter
+          : stuKelas || teacherProfile?.kelas || '1.1';
+      const parsed = await parseStudentsFile(file, fallbackKelas);
+
+      if (parsed.rows.length === 0) {
+        setStudentImportFeedback({
+          type: 'error',
+          message: 'Tidak ada baris data siswa valid yang dapat diimpor dari file tersebut.',
+          rowErrors: parsed.errors.slice(0, 8),
+        });
+        return;
+      }
+
+      const ownStudentsMap = new Map(students.map((s) => [s.nisn, s]));
+      const conflictErrors: ImportRowError[] = [...parsed.errors];
+      const operations: Array<{
+        type: 'create' | 'update';
+        row: (typeof parsed.rows)[number];
+      }> = [];
+
+      const unknownRows = parsed.rows.filter((r) => !ownStudentsMap.has(r.nisn));
+      const existingChecks = await Promise.all(
+        unknownRows.map(async (row) => {
+          try {
+            const snap = await getDoc(doc(db, 'students', row.nisn));
+            return { row, snap };
+          } catch {
+            return { row, snap: null };
+          }
+        })
+      );
+      const remoteSnapMap = new Map(existingChecks.map((item) => [item.row.nisn, item.snap]));
+
+      for (const row of parsed.rows) {
+        if (ownStudentsMap.has(row.nisn)) {
+          operations.push({ type: 'update', row });
+          continue;
+        }
+        const remoteSnap = remoteSnapMap.get(row.nisn);
+        if (remoteSnap && remoteSnap.exists()) {
+          const ownerId = remoteSnap.data()?.teacherId;
+          if (ownerId !== user.uid && !isAdmin) {
+            conflictErrors.push({
+              rowNumber: row.rowNumber,
+              message: `NISN ${row.nisn} (${row.nama}) sudah terdaftar oleh akun guru lain.`,
+            });
+            continue;
+          }
+          operations.push({ type: 'update', row });
+        } else {
+          operations.push({ type: 'create', row });
+        }
+      }
+
+      if (operations.length === 0) {
+        setStudentImportFeedback({
+          type: 'error',
+          message: 'Semua baris siswa gagal divalidasi atau bentrok dengan akun lain.',
+          rowErrors: conflictErrors.slice(0, 8),
+        });
+        return;
+      }
+
+      const CHUNK_SIZE = 400;
+      for (let i = 0; i < operations.length; i += CHUNK_SIZE) {
+        const chunk = operations.slice(i, i + CHUNK_SIZE);
+        const batch = writeBatch(db);
+        for (const op of chunk) {
+          const ref = doc(db, 'students', op.row.nisn);
+          if (op.type === 'update') {
+            batch.update(ref, {
+              nama: op.row.nama,
+              kelas: op.row.kelas,
+              active: op.row.active,
+              updatedAt: serverTimestamp(),
+            });
+          } else {
+            batch.set(ref, {
+              nisn: op.row.nisn,
+              nama: op.row.nama,
+              kelas: op.row.kelas,
+              active: op.row.active,
+              teacherId: user.uid,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+          }
+        }
+        await batch.commit();
+      }
+
+      await fetchDashboardData();
+      setStudentImportFeedback({
+        type: 'success',
+        message: `Berhasil mengimpor ${operations.length} data siswa dari "${file.name}".${
+          conflictErrors.length > 0 ? ` (${conflictErrors.length} baris dilewati)` : ''
+        }`,
+        rowErrors: conflictErrors.slice(0, 8),
+      });
+    } catch (error) {
+      setStudentImportFeedback({
+        type: 'error',
+        message:
+          error instanceof Error && !error.message.startsWith('{')
+            ? error.message
+            : 'Gagal mengimpor file siswa. Periksa format CSV/Excel Anda.',
+      });
+    } finally {
+      setImportingStudents(false);
+    }
+  };
+
+  const handleUploadQuestionsFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !user || !selectedExamId) return;
+
+    setImportingQuestions(true);
+    setQuestionImportFeedback(null);
+    try {
+      const parsed = await parseQuestionsFile(file);
+      if (parsed.rows.length === 0) {
+        setQuestionImportFeedback({
+          type: 'error',
+          message: 'Tidak ada baris soal valid yang dapat diimpor dari file tersebut.',
+          rowErrors: parsed.errors.slice(0, 8),
+        });
+        return;
+      }
+
+      if (examQuestions.length + parsed.rows.length > 100) {
+        setQuestionImportFeedback({
+          type: 'error',
+          message: `Maksimal 100 soal per ujian (saat ini ${examQuestions.length} soal, file berisi ${parsed.rows.length} soal valid).`,
+        });
+        return;
+      }
+
+      const targetExam = exams.find((ex) => ex.id === selectedExamId);
+      const ownerId = targetExam?.teacherId || user.uid;
+      const baseTime = Date.now();
+
+      const addedQuestions: QuestionRecord[] = [];
+      const addedKeys: Record<string, MCOption> = {};
+      const batch = writeBatch(db);
+
+      for (let i = 0; i < parsed.rows.length; i += 1) {
+        const row = parsed.rows[i];
+        const qId = `q_${baseTime}_${i}`;
+        const order = examQuestions.length + i + 1;
+        const answerHash =
+          row.type === 'mc' && row.correctOption
+            ? await hashMcAnswer(selectedExamId, qId, row.correctOption)
+            : '';
+
+        const newQuestion: QuestionRecord = {
+          id: qId,
+          examId: selectedExamId,
+          order,
+          type: row.type,
+          prompt: row.prompt,
+          imageUrl: row.imageUrl,
+          options: row.options,
+          points: row.points,
+          answerHash,
+          rubric: row.type === 'essay' ? row.rubric : '',
+          teacherId: ownerId,
+          createdAt: Timestamp.now(),
+        };
+
+        addedQuestions.push(newQuestion);
+        if (row.type === 'mc' && row.correctOption) {
+          addedKeys[qId] = row.correctOption;
+        }
+
+        batch.set(doc(db, 'exams', selectedExamId, 'questions', qId), {
+          ...newQuestion,
+          createdAt: serverTimestamp(),
+        });
+        batch.set(doc(db, 'exams', selectedExamId, 'answer_keys', qId), {
+          questionId: qId,
+          examId: selectedExamId,
+          correctOption: row.type === 'mc' ? row.correctOption : '',
+          teacherId: ownerId,
+        });
+      }
+
+      const mergedQuestions = [...examQuestions, ...addedQuestions];
+      batch.update(doc(db, 'exams', selectedExamId), {
+        questionCount: mergedQuestions.length,
+        questions: mergedQuestions,
+        updatedAt: serverTimestamp(),
+      });
+      await batch.commit();
+
+      setExamQuestions(mergedQuestions);
+      setAnswerKeys((prev) => ({ ...prev, ...addedKeys }));
+      await fetchDashboardData();
+
+      setQuestionImportFeedback({
+        type: 'success',
+        message: `Berhasil mengimpor ${addedQuestions.length} soal dari "${file.name}".${
+          parsed.errors.length > 0 ? ` (${parsed.errors.length} baris dilewati)` : ''
+        }`,
+        rowErrors: parsed.errors.slice(0, 8),
+      });
+    } catch (error) {
+      setQuestionImportFeedback({
+        type: 'error',
+        message:
+          error instanceof Error && !error.message.startsWith('{')
+            ? error.message
+            : 'Gagal mengimpor file soal. Periksa format CSV/Excel Anda.',
+      });
+    } finally {
+      setImportingQuestions(false);
     }
   };
 
@@ -1650,7 +1904,10 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
                         <div className="flex items-start justify-between gap-2">
                           <button
                             type="button"
-                            onClick={() => setSelectedExamId(ex.id)}
+                            onClick={() => {
+                              setSelectedExamId(ex.id);
+                              setQuestionImportFeedback(null);
+                            }}
                             className="text-left flex-1 cursor-pointer"
                           >
                             <p className="text-sm font-semibold text-slate-900">{ex.title}</p>
@@ -1687,6 +1944,84 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
               </div>
             ) : (
               <>
+                <div className="bg-white border border-slate-200 rounded-2xl p-6 space-y-4">
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div>
+                      <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
+                        <FileSpreadsheet className="w-4 h-4 text-[#0B4F3C]" />
+                        Import Soal Massal (CSV / Excel)
+                      </h2>
+                      <p className="text-xs text-slate-500 mt-1">
+                        Unggah banyak soal PG &amp; Essay sekaligus (.csv, .xlsx, .xls) ke ujian terpilih.
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => downloadQuestionTemplate('xlsx')}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+                      >
+                        <Download className="w-3.5 h-3.5 text-[#0B4F3C]" />
+                        Template Excel
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => downloadQuestionTemplate('csv')}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+                      >
+                        <Download className="w-3.5 h-3.5 text-blue-700" />
+                        Template CSV
+                      </button>
+                    </div>
+                  </div>
+
+                  <p className="text-[11px] text-slate-500 leading-relaxed">
+                    Kolom: <span className="font-mono text-slate-700">Tipe (PG/Essay), Pertanyaan, Opsi A, Opsi B, Opsi C, Opsi D, Kunci (A-D), Poin, Rubrik, Gambar</span>.
+                  </p>
+
+                  <label
+                    className={`flex items-center justify-center gap-2.5 w-full h-11 px-4 rounded-xl border border-dashed border-slate-300 bg-slate-50 text-xs font-semibold text-slate-700 hover:bg-slate-100 hover:border-slate-400 transition-colors ${
+                      importingQuestions ? 'opacity-60 pointer-events-none' : 'cursor-pointer'
+                    }`}
+                  >
+                    <Upload className="w-4 h-4 text-blue-700" />
+                    <span>
+                      {importingQuestions
+                        ? 'Membaca & Menyimpan Soal...'
+                        : 'Pilih File Soal (.csv, .xlsx, .xls)'}
+                    </span>
+                    <input
+                      type="file"
+                      accept=".csv,.xlsx,.xls"
+                      disabled={importingQuestions}
+                      onChange={(e) => void handleUploadQuestionsFile(e)}
+                      className="sr-only"
+                    />
+                  </label>
+
+                  {questionImportFeedback && (
+                    <div
+                      className={`p-3.5 rounded-xl border text-xs space-y-1.5 ${
+                        questionImportFeedback.type === 'success'
+                          ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                          : 'bg-red-50 border-red-200 text-red-700'
+                      }`}
+                    >
+                      <p className="font-semibold">{questionImportFeedback.message}</p>
+                      {questionImportFeedback.rowErrors &&
+                        questionImportFeedback.rowErrors.length > 0 && (
+                          <ul className="list-disc pl-4 space-y-0.5 text-[11px]">
+                            {questionImportFeedback.rowErrors.map((err, idx) => (
+                              <li key={idx}>
+                                Baris {err.rowNumber}: {err.message}
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                    </div>
+                  )}
+                </div>
+
                 <form
                   onSubmit={handleAddQuestion}
                   className="bg-white border border-slate-200 rounded-2xl p-6 space-y-4"
@@ -1937,76 +2272,155 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
       {/* TAB 3: STUDENTS NISN REGISTRY */}
       {activeTab === 'students' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-          <form
-            onSubmit={handleAddStudent}
-            className="lg:col-span-4 bg-white border border-slate-200 rounded-2xl p-6 space-y-4"
-          >
-            <h2 className="text-base font-bold text-slate-900">Daftarkan Siswa (NISN)</h2>
-            <div className="space-y-3">
-              <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">
-                  NISN (8–20 digit angka)
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={stuNisn}
-                  onChange={(e) => setStuNisn(e.target.value.replace(/[^0-9]/g, ''))}
-                  placeholder="0123456799"
-                  maxLength={20}
-                  className="w-full h-10 px-3 rounded-xl border border-slate-300 text-sm font-mono tabular-nums"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">
-                  Nama Lengkap Siswa
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={stuNama}
-                  onChange={(e) => setStuNama(e.target.value)}
-                  placeholder="Contoh: Nadia Kusuma"
-                  maxLength={100}
-                  className="w-full h-10 px-3 rounded-xl border border-slate-300 text-sm"
-                />
-              </div>
-              <div>
-                <label
-                  htmlFor="register-student-kelas"
-                  className="block text-xs font-medium text-slate-700 mb-1"
-                >
-                  Kelas (1.1 – 6.2)
-                </label>
-                <select
-                  id="register-student-kelas"
-                  required
-                  value={stuKelas}
-                  onChange={(e) => setStuKelas(e.target.value)}
-                  className="w-full h-10 px-3 rounded-xl border border-slate-300 bg-white text-sm focus:outline-none focus:ring-2 focus:ring-blue-600"
-                >
-                  {CLASS_OPTIONS.map((cls) => (
-                    <option key={cls} value={cls}>
-                      Kelas {cls}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            </div>
-            {studentError && (
-              <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs text-red-700">
-                {studentError}
-              </div>
-            )}
-            <button
-              type="submit"
-              disabled={savingStudent}
-              className="w-full inline-flex items-center justify-center gap-2 h-10 rounded-xl bg-blue-700 text-white text-sm font-semibold hover:bg-blue-800 cursor-pointer disabled:opacity-60"
+          <div className="lg:col-span-4 space-y-6">
+            <form
+              onSubmit={handleAddStudent}
+              className="bg-white border border-slate-200 rounded-2xl p-6 space-y-4"
             >
-              <Plus className="w-4 h-4" />
-              {savingStudent ? 'Menyimpan...' : 'Simpan Data Siswa'}
-            </button>
-          </form>
+              <h2 className="text-base font-bold text-slate-900">Daftarkan Siswa (NISN)</h2>
+              <div className="space-y-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    NISN (8–20 digit angka)
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={stuNisn}
+                    onChange={(e) => setStuNisn(e.target.value.replace(/[^0-9]/g, ''))}
+                    placeholder="0123456799"
+                    maxLength={20}
+                    className="w-full h-10 px-3 rounded-xl border border-slate-300 text-sm font-mono tabular-nums"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Nama Lengkap Siswa
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={stuNama}
+                    onChange={(e) => setStuNama(e.target.value)}
+                    placeholder="Contoh: Nadia Kusuma"
+                    maxLength={100}
+                    className="w-full h-10 px-3 rounded-xl border border-slate-300 text-sm"
+                  />
+                </div>
+                <div>
+                  <label
+                    htmlFor="register-student-kelas"
+                    className="block text-xs font-medium text-slate-700 mb-1"
+                  >
+                    Kelas (1.1 – 6.2)
+                  </label>
+                  <select
+                    id="register-student-kelas"
+                    required
+                    value={stuKelas}
+                    onChange={(e) => setStuKelas(e.target.value)}
+                    className="w-full h-10 px-3 rounded-xl border border-slate-300 bg-white text-sm focus:outline-none focus:ring-2 focus:ring-blue-600"
+                  >
+                    {CLASS_OPTIONS.map((cls) => (
+                      <option key={cls} value={cls}>
+                        Kelas {cls}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+              {studentError && (
+                <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs text-red-700">
+                  {studentError}
+                </div>
+              )}
+              <button
+                type="submit"
+                disabled={savingStudent}
+                className="w-full inline-flex items-center justify-center gap-2 h-10 rounded-xl bg-blue-700 text-white text-sm font-semibold hover:bg-blue-800 cursor-pointer disabled:opacity-60"
+              >
+                <Plus className="w-4 h-4" />
+                {savingStudent ? 'Menyimpan...' : 'Simpan Data Siswa'}
+              </button>
+            </form>
+
+            <div className="bg-white border border-slate-200 rounded-2xl p-6 space-y-4">
+              <div>
+                <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
+                  <FileSpreadsheet className="w-4 h-4 text-[#0B4F3C]" />
+                  Upload Data Siswa (CSV / Excel)
+                </h3>
+                <p className="text-xs text-slate-500 mt-1">
+                  Impor daftar NISN siswa sekaligus dari file .csv, .xlsx, atau .xls.
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => downloadStudentTemplate('xlsx', stuKelas)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5 text-[#0B4F3C]" />
+                  Template Excel
+                </button>
+                <button
+                  type="button"
+                  onClick={() => downloadStudentTemplate('csv', stuKelas)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5 text-blue-700" />
+                  Template CSV
+                </button>
+              </div>
+
+              <p className="text-[11px] text-slate-500 leading-relaxed">
+                Kolom: <span className="font-mono text-slate-700">NISN, Nama Lengkap, Kelas (1.1–6.2), Status (Aktif/Nonaktif)</span>.
+              </p>
+
+              <label
+                className={`flex items-center justify-center gap-2 w-full h-11 px-4 rounded-xl border border-dashed border-slate-300 bg-slate-50 text-xs font-semibold text-slate-700 hover:bg-slate-100 hover:border-slate-400 transition-colors ${
+                  importingStudents ? 'opacity-60 pointer-events-none' : 'cursor-pointer'
+                }`}
+              >
+                <Upload className="w-4 h-4 text-blue-700" />
+                <span>
+                  {importingStudents
+                    ? 'Mengimpor Data Siswa...'
+                    : 'Pilih File Siswa (.csv, .xlsx, .xls)'}
+                </span>
+                <input
+                  type="file"
+                  accept=".csv,.xlsx,.xls"
+                  disabled={importingStudents}
+                  onChange={(e) => void handleUploadStudentsFile(e)}
+                  className="sr-only"
+                />
+              </label>
+
+              {studentImportFeedback && (
+                <div
+                  className={`p-3.5 rounded-xl border text-xs space-y-1.5 ${
+                    studentImportFeedback.type === 'success'
+                      ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                      : 'bg-red-50 border-red-200 text-red-700'
+                  }`}
+                >
+                  <p className="font-semibold">{studentImportFeedback.message}</p>
+                  {studentImportFeedback.rowErrors &&
+                    studentImportFeedback.rowErrors.length > 0 && (
+                      <ul className="list-disc pl-4 space-y-0.5 text-[11px]">
+                        {studentImportFeedback.rowErrors.map((err, idx) => (
+                          <li key={idx}>
+                            Baris {err.rowNumber}: {err.message}
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                </div>
+              )}
+            </div>
+          </div>
 
           <div className="lg:col-span-8 bg-white border border-slate-200 rounded-2xl overflow-hidden">
             <div className="px-6 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
