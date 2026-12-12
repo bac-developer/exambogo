@@ -38,6 +38,7 @@ service cloud.firestore {
     function isAdmin() {
       return isVerifiedUser() && (
         request.auth.token.email == 'sdbopkri.gondolayu@gmail.com' ||
+        request.auth.token.email == 'bogotaacademiccenter@gmail.com' ||
         exists(/databases/$(database)/documents/admins/$(request.auth.uid))
       );
     }

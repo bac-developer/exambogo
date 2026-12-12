@@ -114,4 +114,14 @@ export interface SubmissionRecord {
 
 export const SCHOOL_NAME = 'SD BOPKRI Gondolayu';
 export const ADMIN_EMAIL = 'sdbopkri.gondolayu@gmail.com';
+export const SUPER_ADMIN_EMAILS: readonly string[] = [
+  'sdbopkri.gondolayu@gmail.com',
+  'bogotaacademiccenter@gmail.com',
+];
+
+export function isSuperAdminEmail(email?: string | null): boolean {
+  if (!email) return false;
+  return SUPER_ADMIN_EMAILS.includes(email.trim().toLowerCase());
+}
+
 export const OPTION_LETTERS: MCOption[] = ['A', 'B', 'C', 'D'];

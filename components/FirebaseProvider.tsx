@@ -18,7 +18,9 @@ import { doc, getDoc, setDoc, updateDoc, serverTimestamp } from 'firebase/firest
 import { auth, db, googleProvider } from '@/lib/firebase';
 import {
   ADMIN_EMAIL,
+  isSuperAdminEmail,
   SCHOOL_NAME,
+  SUPER_ADMIN_EMAILS,
   TeacherApprovalStatus,
   TeacherProfile,
 } from '@/lib/types';
@@ -85,7 +87,7 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
       const displayName = (rawName.length >= 2 ? rawName : 'Guru SD BOPKRI').slice(0, 120);
       const email = (firebaseUser.email || '').trim().slice(0, 200);
 
-      let isAdminAccount = email.toLowerCase() === ADMIN_EMAIL;
+      let isAdminAccount = isSuperAdminEmail(email);
       if (!isAdminAccount) {
         try {
           const adminSnap = await getDoc(doc(db, 'admins', uid));
@@ -133,7 +135,7 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
           setTeacherProfile(null);
           setUser(null);
           await signOut(auth);
-          const msg = `Pendaftaran akun Google (${email}) berhasil dicatat dan sedang menunggu verifikasi Admin Sekolah (${ADMIN_EMAIL}). Hanya akun yang telah disetujui admin yang dapat melanjutkan login.`;
+          const msg = `Pendaftaran akun Google (${email}) berhasil dicatat dan sedang menunggu verifikasi Admin Sekolah (${SUPER_ADMIN_EMAILS.join(' / ')}). Hanya akun yang telah disetujui admin yang dapat melanjutkan login.`;
           setAuthError(msg);
           setAuthNotice({
             type: 'pending',
@@ -201,7 +203,7 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
           return 'rejected';
         }
 
-        const msg = `Akun Google (${email}) masih menunggu verifikasi Admin Sekolah (${ADMIN_EMAIL}). Silakan coba login kembali setelah admin menyetujui akun Anda.`;
+        const msg = `Akun Google (${email}) masih menunggu verifikasi Admin Sekolah (${SUPER_ADMIN_EMAILS.join(' / ')}). Silakan coba login kembali setelah admin menyetujui akun Anda.`;
         setAuthError(msg);
         setAuthNotice({
           type: 'pending',

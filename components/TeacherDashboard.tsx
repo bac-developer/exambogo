@@ -43,11 +43,11 @@ import { db } from '@/lib/firebase';
 import { useFirebase } from './FirebaseProvider';
 import { handleFirestoreError, OperationType } from '@/lib/firestoreErrors';
 import {
-  ADMIN_EMAIL,
   AnswerKeyRecord,
   ExamRecord,
   ExamSessionRecord,
   ExamStatus,
+  isSuperAdminEmail,
   MCOption,
   OPTION_LETTERS,
   QuestionRecord,
@@ -55,6 +55,7 @@ import {
   SCHOOL_NAME,
   StudentRecord,
   SubmissionRecord,
+  SUPER_ADMIN_EMAILS,
   TeacherApprovalStatus,
   TeacherProfile,
 } from '@/lib/types';
@@ -624,7 +625,7 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
     targetTeacher: TeacherProfile,
     nextStatus: TeacherApprovalStatus
   ) => {
-    if (!user || !isAdmin) return;
+    if (!user || !isAdmin || isSuperAdminEmail(targetTeacher.email)) return;
     setBusyTeacherUid(targetTeacher.uid);
     try {
       await updateDoc(doc(db, 'teachers', targetTeacher.uid), {
@@ -641,7 +642,9 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
   };
 
   const handleDeleteTeacherAccount = async (targetTeacher: TeacherProfile) => {
-    if (!user || !isAdmin || targetTeacher.uid === user.uid) return;
+    if (!user || !isAdmin || targetTeacher.uid === user.uid || isSuperAdminEmail(targetTeacher.email)) {
+      return;
+    }
     setBusyTeacherUid(targetTeacher.uid);
     try {
       await deleteDoc(doc(db, 'teachers', targetTeacher.uid));
@@ -715,7 +718,7 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
     () =>
       teachersList.filter(
         (t) =>
-          t.email.toLowerCase() !== ADMIN_EMAIL &&
+          !isSuperAdminEmail(t.email) &&
           (!t.approvalStatus || t.approvalStatus === 'pending')
       ),
     [teachersList]
@@ -831,7 +834,7 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
           </button>
 
           <p className="text-xs text-slate-500">
-            Admin Sekolah: <span className="font-mono">{ADMIN_EMAIL}</span>
+            Superadmin: <span className="font-mono">{SUPER_ADMIN_EMAILS.join(' · ')}</span>
           </p>
         </div>
       </section>
@@ -1971,7 +1974,7 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
                 <tbody className="divide-y divide-slate-200 text-sm">
                   {teachersList.map((t) => {
                     const isSelfAdmin =
-                      t.uid === user.uid || t.email.toLowerCase() === ADMIN_EMAIL;
+                      t.uid === user.uid || isSuperAdminEmail(t.email);
                     const effectiveStatus: TeacherApprovalStatus = isSelfAdmin
                       ? 'approved'
                       : t.approvalStatus || 'pending';
@@ -1990,7 +1993,7 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
                           {effectiveStatus === 'approved' && (
                             <span className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-700">
                               <CheckCircle2 className="w-3.5 h-3.5" />
-                              {isSelfAdmin ? 'Admin Utama' : 'Disetujui'}
+                              {isSelfAdmin ? 'Superadmin' : 'Disetujui'}
                             </span>
                           )}
                           {effectiveStatus === 'pending' && (
