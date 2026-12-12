@@ -316,7 +316,7 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
   }, [authReady, uid, isVerified, isApprovedTeacher, selectedExamId, exams]);
 
   const handleSeedSample = async () => {
-    if (!user || seeding) return;
+    if (!user || !isAdmin || seeding) return;
     setSeeding(true);
     setSeedMessage(null);
     try {
@@ -1164,29 +1164,33 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
               {refreshingData ? 'Menyegarkan...' : 'Segarkan Data'}
             </button>
 
-            <button
-              type="button"
-              disabled={seeding}
-              onClick={() => void handleSeedSample()}
-              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl border border-slate-300 bg-white text-slate-700 text-xs font-semibold hover:bg-slate-50 transition-colors cursor-pointer disabled:opacity-60"
-            >
-              <Database className="w-4 h-4 text-blue-700" />
-              {seeding ? 'Menyiapkan Data...' : 'Siapkan Data Contoh Akun Ini'}
-            </button>
+            {isAdmin && (
+              <>
+                <button
+                  type="button"
+                  disabled={seeding}
+                  onClick={() => void handleSeedSample()}
+                  className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl border border-slate-300 bg-white text-slate-700 text-xs font-semibold hover:bg-slate-50 transition-colors cursor-pointer disabled:opacity-60"
+                >
+                  <Database className="w-4 h-4 text-blue-700" />
+                  {seeding ? 'Menyiapkan Data...' : 'Siapkan Data Contoh Akun Ini'}
+                </button>
 
-            {onQuickTestStudent && (
-              <button
-                type="button"
-                onClick={() =>
-                  onQuickTestStudent(
-                    classFilteredStudents[0]?.nisn || students[0]?.nisn || '0123456789',
-                    classFilteredExams[0]?.accessCode || exams[0]?.accessCode || 'MTK6A1'
-                  )
-                }
-                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-blue-700 text-white text-xs font-semibold hover:bg-blue-800 transition-colors cursor-pointer"
-              >
-                Uji Coba Ruang Siswa
-              </button>
+                {onQuickTestStudent && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onQuickTestStudent(
+                        classFilteredStudents[0]?.nisn || students[0]?.nisn || '0123456789',
+                        classFilteredExams[0]?.accessCode || exams[0]?.accessCode || 'MTK6A1'
+                      )
+                    }
+                    className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-blue-700 text-white text-xs font-semibold hover:bg-blue-800 transition-colors cursor-pointer"
+                  >
+                    Uji Coba Ruang Siswa
+                  </button>
+                )}
+              </>
             )}
           </div>
         </div>
