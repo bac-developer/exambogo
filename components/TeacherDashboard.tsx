@@ -12,6 +12,7 @@ import {
   FileText,
   Lock,
   LogIn,
+  Pencil,
   Plus,
   RefreshCw,
   Search,
@@ -97,6 +98,7 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
     authNotice,
     signInTeacherWithGoogle,
     updateTeacherClass,
+    updateOwnProfile,
   } = useFirebase();
 
   const [activeTab, setActiveTab] = useState<TeacherTab>('monitor');
@@ -168,6 +170,22 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
 
   // Teacher Approval Action Busy UID
   const [busyTeacherUid, setBusyTeacherUid] = useState<string | null>(null);
+
+  // Edit Profil Modal (Self & Superadmin All Users)
+  const [editingProfileTarget, setEditingProfileTarget] = useState<TeacherProfile | null>(null);
+  const [profileNameDraft, setProfileNameDraft] = useState('');
+  const [profileSchoolDraft, setProfileSchoolDraft] = useState('');
+  const [profileKelasDraft, setProfileKelasDraft] = useState('');
+  const [profileStatusDraft, setProfileStatusDraft] = useState<TeacherApprovalStatus>('approved');
+  const [profileError, setProfileError] = useState<string | null>(null);
+  const [savingProfile, setSavingProfile] = useState(false);
+
+  // Edit Student Modal
+  const [editingStudent, setEditingStudent] = useState<StudentRecord | null>(null);
+  const [editStudentName, setEditStudentName] = useState('');
+  const [editStudentKelas, setEditStudentKelas] = useState('1.1');
+  const [editStudentError, setEditStudentError] = useState<string | null>(null);
+  const [savingEditStudent, setSavingEditStudent] = useState(false);
 
   const uid = user?.uid;
   const isVerified = Boolean(user?.emailVerified);
@@ -681,6 +699,121 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
     }
   };
 
+  const openEditProfileModal = (target: TeacherProfile) => {
+    setEditingProfileTarget(target);
+    setProfileNameDraft(target.displayName || '');
+    setProfileSchoolDraft(target.schoolName || SCHOOL_NAME);
+    setProfileKelasDraft(target.kelas || '');
+    setProfileStatusDraft(
+      isSuperAdminEmail(target.email) ? 'approved' : target.approvalStatus || 'pending'
+    );
+    setProfileError(null);
+  };
+
+  const handleSaveProfile = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!user || !editingProfileTarget) return;
+
+    const cleanName = profileNameDraft.trim().slice(0, 120);
+    const cleanSchool = profileSchoolDraft.trim().slice(0, 120);
+    const cleanKelas = profileKelasDraft.trim().slice(0, 20);
+
+    if (cleanName.length < 2) {
+      setProfileError('Nama lengkap minimal 2 karakter.');
+      return;
+    }
+    if (cleanSchool.length < 2) {
+      setProfileError('Nama sekolah minimal 2 karakter.');
+      return;
+    }
+
+    const isEditingSelf = editingProfileTarget.uid === user.uid;
+    if (!isEditingSelf && !isAdmin) {
+      setProfileError('Hanya Superadmin yang dapat mengubah profil pengguna lain.');
+      return;
+    }
+
+    setSavingProfile(true);
+    setProfileError(null);
+    try {
+      if (isEditingSelf) {
+        await updateOwnProfile({
+          displayName: cleanName,
+          schoolName: cleanSchool,
+          kelas: cleanKelas,
+        });
+      } else {
+        const isTargetSuperAdmin = isSuperAdminEmail(editingProfileTarget.email);
+        await updateDoc(doc(db, 'teachers', editingProfileTarget.uid), {
+          displayName: cleanName,
+          schoolName: cleanSchool,
+          kelas: cleanKelas,
+          ...(isTargetSuperAdmin
+            ? {}
+            : {
+                approvalStatus: profileStatusDraft,
+                reviewedBy: user.uid,
+              }),
+          updatedAt: serverTimestamp(),
+        });
+      }
+      setEditingProfileTarget(null);
+      setSeedMessage(
+        isEditingSelf
+          ? 'Profil Anda berhasil diperbarui.'
+          : `Profil ${cleanName} berhasil diperbarui.`
+      );
+      await fetchDashboardData();
+    } catch (error) {
+      if (error instanceof Error && !error.message.startsWith('{')) {
+        setProfileError(error.message);
+      } else {
+        setProfileError('Gagal menyimpan perubahan profil. Silakan coba lagi.');
+      }
+    } finally {
+      setSavingProfile(false);
+    }
+  };
+
+  const openEditStudentModal = (stu: StudentRecord) => {
+    setEditingStudent(stu);
+    setEditStudentName(stu.nama);
+    setEditStudentKelas(stu.kelas || '1.1');
+    setEditStudentError(null);
+  };
+
+  const handleSaveStudentEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingStudent) return;
+    const cleanName = editStudentName.trim().slice(0, 100);
+    const cleanKelas = editStudentKelas.trim().slice(0, 20);
+    if (cleanName.length < 2) {
+      setEditStudentError('Nama lengkap siswa minimal 2 karakter.');
+      return;
+    }
+    if (!cleanKelas) {
+      setEditStudentError('Kelas siswa wajib dipilih.');
+      return;
+    }
+
+    setSavingEditStudent(true);
+    setEditStudentError(null);
+    try {
+      await updateDoc(doc(db, 'students', editingStudent.nisn), {
+        nama: cleanName,
+        kelas: cleanKelas,
+        updatedAt: serverTimestamp(),
+      });
+      setEditingStudent(null);
+      setSeedMessage(`Data siswa ${cleanName} berhasil diperbarui.`);
+      await fetchDashboardData();
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, `students/${editingStudent.nisn}`);
+    } finally {
+      setSavingEditStudent(false);
+    }
+  };
+
   const handleDownloadSingleStudentPdf = (sub: SubmissionRecord, kkm: number) => {
     setPdfError(null);
     try {
@@ -967,7 +1100,7 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
   if (isAdmin) {
     tabs.push({
       id: 'approvals',
-      label: 'Verifikasi Akun',
+      label: 'Kelola User & Profil',
       icon: UserCheck,
       badge: pendingTeachers.length > 0 ? pendingTeachers.length : undefined,
     });
@@ -1000,6 +1133,27 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
           </div>
 
           <div className="flex flex-wrap items-center gap-3">
+            <button
+              type="button"
+              onClick={() =>
+                openEditProfileModal(
+                  teacherProfile || {
+                    uid: user.uid,
+                    displayName: user.displayName || 'Guru SD BOPKRI',
+                    email: user.email || '',
+                    schoolName: SCHOOL_NAME,
+                    kelas: '',
+                    approvalStatus: 'approved',
+                    reviewedBy: user.uid,
+                  }
+                )
+              }
+              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl border border-slate-300 bg-white text-slate-700 text-xs font-semibold hover:bg-slate-50 transition-colors cursor-pointer"
+            >
+              <Pencil className="w-4 h-4 text-[#0B4F3C]" />
+              Edit Profil
+            </button>
+
             <button
               type="button"
               disabled={refreshingData}
@@ -1902,12 +2056,22 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
                             {stu.active ? 'Aktif' : 'Nonaktif'}
                           </button>
                         </td>
-                        <td className="py-3 px-4 text-right">
+                        <td className="py-3 px-4 text-right space-x-1 whitespace-nowrap">
+                          <button
+                            type="button"
+                            onClick={() => openEditStudentModal(stu)}
+                            className="p-1.5 rounded-lg text-slate-400 hover:text-blue-700 hover:bg-blue-50 cursor-pointer"
+                            aria-label="Edit data siswa"
+                            title="Edit data siswa"
+                          >
+                            <Pencil className="w-4 h-4" />
+                          </button>
                           <button
                             type="button"
                             onClick={() => void handleDeleteStudent(stu.nisn)}
                             className="p-1.5 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 cursor-pointer"
                             aria-label="Hapus siswa"
+                            title="Hapus siswa"
                           >
                             <Trash2 className="w-4 h-4" />
                           </button>
@@ -2149,10 +2313,10 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
           <div className="px-6 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-4">
             <div>
               <h2 className="text-base font-bold text-slate-900">
-                Verifikasi Akun Google Guru &amp; Pengawas
+                Kelola Profil &amp; Verifikasi Akun Guru
               </h2>
               <p className="text-xs text-slate-500">
-                Setiap pendaftaran atau login akun Google guru wajib disetujui Admin sebelum dapat melanjutkan masuk ke Exambogo.
+                Superadmin dapat mengedit profil seluruh user yang terdaftar serta menyetujui atau menolak pendaftaran akun Google guru.
               </p>
             </div>
             <button
@@ -2223,9 +2387,16 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
                           )}
                         </td>
                         <td className="py-3.5 px-4 text-right space-x-2 whitespace-nowrap">
-                          {isSelfAdmin ? (
-                            <span className="text-xs text-slate-400">Akun Admin</span>
-                          ) : (
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => openEditProfileModal(t)}
+                            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-slate-300 text-slate-700 text-xs font-semibold hover:bg-slate-50 cursor-pointer disabled:opacity-60"
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                            Edit Profil
+                          </button>
+                          {!isSelfAdmin && (
                             <>
                               {effectiveStatus !== 'approved' && (
                                 <button
@@ -2268,6 +2439,219 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
               </table>
             </div>
           )}
+        </div>
+      )}
+
+      {/* Edit Profil Modal (Self & Superadmin All Users) */}
+      {editingProfileTarget && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
+          <form
+            onSubmit={handleSaveProfile}
+            className="max-w-lg w-full bg-white border border-slate-200 rounded-2xl p-6 space-y-5"
+          >
+            <div className="flex items-start justify-between gap-4 pb-4 border-b border-slate-200">
+              <div>
+                <h3 className="text-lg font-bold text-slate-900">
+                  {editingProfileTarget.uid === user.uid
+                    ? 'Edit Profil Akun Saya'
+                    : 'Edit Profil Pengguna (Superadmin)'}
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  {editingProfileTarget.uid === user.uid
+                    ? 'Perbarui nama tampilan, sekolah, dan kelas mengajar Anda.'
+                    : `Mengubah data profil untuk akun ${editingProfileTarget.email}`}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditingProfileTarget(null)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 cursor-pointer"
+                aria-label="Tutup modal edit profil"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="space-y-4">
+              <div className="space-y-1">
+                <label className="text-xs font-medium text-slate-700">Email Akun Google</label>
+                <input
+                  type="text"
+                  disabled
+                  value={editingProfileTarget.email}
+                  className="w-full h-10 px-3 rounded-xl border border-slate-200 bg-slate-50 text-xs font-mono text-slate-500"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <label className="text-xs font-medium text-slate-700">Nama Lengkap</label>
+                <input
+                  type="text"
+                  required
+                  value={profileNameDraft}
+                  onChange={(e) => setProfileNameDraft(e.target.value)}
+                  placeholder="Contoh: Ibu Maria, S.Pd."
+                  className="w-full h-10 px-3 rounded-xl border border-slate-300 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <label className="text-xs font-medium text-slate-700">Sekolah / Instansi</label>
+                <input
+                  type="text"
+                  required
+                  value={profileSchoolDraft}
+                  onChange={(e) => setProfileSchoolDraft(e.target.value)}
+                  placeholder={SCHOOL_NAME}
+                  className="w-full h-10 px-3 rounded-xl border border-slate-300 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <label className="text-xs font-medium text-slate-700">
+                  Kelas Mengajar (1.1 – 6.2)
+                </label>
+                <select
+                  value={profileKelasDraft}
+                  onChange={(e) => setProfileKelasDraft(e.target.value)}
+                  className="w-full h-10 px-3 rounded-xl border border-slate-300 bg-white text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                >
+                  <option value="">Semua Kelas / Belum Dipilih</option>
+                  {CLASS_OPTIONS.map((cls) => (
+                    <option key={cls} value={cls}>
+                      Kelas {cls}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {isAdmin && editingProfileTarget.uid !== user.uid && (
+                <div className="space-y-1">
+                  <label className="text-xs font-medium text-slate-700">
+                    Status Verifikasi Akun
+                  </label>
+                  <select
+                    disabled={isSuperAdminEmail(editingProfileTarget.email)}
+                    value={profileStatusDraft}
+                    onChange={(e) =>
+                      setProfileStatusDraft(e.target.value as TeacherApprovalStatus)
+                    }
+                    className="w-full h-10 px-3 rounded-xl border border-slate-300 bg-white text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600 disabled:bg-slate-50 disabled:text-slate-500"
+                  >
+                    <option value="approved">Disetujui</option>
+                    <option value="pending">Menunggu Verifikasi</option>
+                    <option value="rejected">Ditolak</option>
+                  </select>
+                  {isSuperAdminEmail(editingProfileTarget.email) && (
+                    <p className="text-[11px] text-slate-500">
+                      Akun Superadmin selalu berstatus Disetujui.
+                    </p>
+                  )}
+                </div>
+              )}
+
+              {profileError && (
+                <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs text-red-700">
+                  {profileError}
+                </div>
+              )}
+            </div>
+
+            <div className="flex items-center justify-end gap-3 pt-3 border-t border-slate-200">
+              <button
+                type="button"
+                onClick={() => setEditingProfileTarget(null)}
+                className="px-4 py-2 rounded-xl border border-slate-300 text-sm font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+              >
+                Batal
+              </button>
+              <button
+                type="submit"
+                disabled={savingProfile}
+                className="px-5 py-2 rounded-xl bg-blue-700 text-white text-sm font-semibold hover:bg-blue-800 cursor-pointer disabled:opacity-60"
+              >
+                {savingProfile ? 'Menyimpan...' : 'Simpan Profil'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Edit Student Modal */}
+      {editingStudent && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
+          <form
+            onSubmit={handleSaveStudentEdit}
+            className="max-w-md w-full bg-white border border-slate-200 rounded-2xl p-6 space-y-5"
+          >
+            <div className="flex items-start justify-between gap-4 pb-4 border-b border-slate-200">
+              <div>
+                <h3 className="text-lg font-bold text-slate-900">Edit Data Siswa</h3>
+                <p className="text-xs text-slate-500 font-mono tabular-nums mt-0.5">
+                  NISN {editingStudent.nisn}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditingStudent(null)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 cursor-pointer"
+                aria-label="Tutup modal edit siswa"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="space-y-4">
+              <div className="space-y-1">
+                <label className="text-xs font-medium text-slate-700">Nama Lengkap Siswa</label>
+                <input
+                  type="text"
+                  required
+                  value={editStudentName}
+                  onChange={(e) => setEditStudentName(e.target.value)}
+                  className="w-full h-10 px-3 rounded-xl border border-slate-300 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <label className="text-xs font-medium text-slate-700">Kelas</label>
+                <select
+                  value={editStudentKelas}
+                  onChange={(e) => setEditStudentKelas(e.target.value)}
+                  className="w-full h-10 px-3 rounded-xl border border-slate-300 bg-white text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                >
+                  {CLASS_OPTIONS.map((cls) => (
+                    <option key={cls} value={cls}>
+                      Kelas {cls}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {editStudentError && (
+                <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs text-red-700">
+                  {editStudentError}
+                </div>
+              )}
+            </div>
+
+            <div className="flex items-center justify-end gap-3 pt-3 border-t border-slate-200">
+              <button
+                type="button"
+                onClick={() => setEditingStudent(null)}
+                className="px-4 py-2 rounded-xl border border-slate-300 text-sm font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+              >
+                Batal
+              </button>
+              <button
+                type="submit"
+                disabled={savingEditStudent}
+                className="px-5 py-2 rounded-xl bg-blue-700 text-white text-sm font-semibold hover:bg-blue-800 cursor-pointer disabled:opacity-60"
+              >
+                {savingEditStudent ? 'Menyimpan...' : 'Simpan Perubahan'}
+              </button>
+            </div>
+          </form>
         </div>
       )}
 

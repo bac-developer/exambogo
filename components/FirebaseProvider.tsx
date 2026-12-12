@@ -51,6 +51,11 @@ interface FirebaseContextValue {
   clearAuthError: () => void;
   signInTeacherWithGoogle: (selectedKelas?: string) => Promise<SignInOutcome>;
   updateTeacherClass: (kelas: string) => Promise<void>;
+  updateOwnProfile: (updates: {
+    displayName: string;
+    schoolName: string;
+    kelas: string;
+  }) => Promise<void>;
   signOutTeacher: () => Promise<void>;
 }
 
@@ -167,6 +172,10 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
         return 'approved';
       }
 
+      const savedName = (existingData?.displayName || '').trim();
+      const savedSchool = (existingData?.schoolName || '').trim();
+      const resolvedDisplayName = (savedName.length >= 2 ? savedName : displayName).slice(0, 120);
+      const resolvedSchoolName = (savedSchool.length >= 2 ? savedSchool : SCHOOL_NAME).slice(0, 120);
       const resolvedKelas = chosenKelas || existingData?.kelas || '';
       const existingUid = existingData?.uid || uid;
       const existingStatus = existingData?.approvalStatus;
@@ -180,9 +189,9 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
         if (!existingStatus || (chosenKelas && chosenKelas !== existingData?.kelas)) {
           try {
             await updateDoc(teacherRef, {
-              displayName,
+              displayName: resolvedDisplayName,
               email,
-              schoolName: SCHOOL_NAME,
+              schoolName: resolvedSchoolName,
               ...(resolvedKelas ? { kelas: resolvedKelas } : {}),
               ...(!existingStatus ? { approvalStatus: 'pending', reviewedBy: '' } : {}),
               updatedAt: serverTimestamp(),
@@ -224,9 +233,9 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
       try {
         if (isAdminAccount && existingStatus !== 'approved') {
           await updateDoc(teacherRef, {
-            displayName,
+            displayName: resolvedDisplayName,
             email,
-            schoolName: SCHOOL_NAME,
+            schoolName: resolvedSchoolName,
             ...(resolvedKelas ? { kelas: resolvedKelas } : {}),
             approvalStatus: 'approved',
             reviewedBy: uid,
@@ -234,9 +243,9 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
           });
         } else {
           await updateDoc(teacherRef, {
-            displayName,
+            displayName: resolvedDisplayName,
             email,
-            schoolName: SCHOOL_NAME,
+            schoolName: resolvedSchoolName,
             ...(resolvedKelas ? { kelas: resolvedKelas } : {}),
             updatedAt: serverTimestamp(),
           });
@@ -251,9 +260,9 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
       setAuthNotice(null);
       setTeacherProfile({
         uid: existingUid,
-        displayName,
+        displayName: resolvedDisplayName,
         email,
-        schoolName: SCHOOL_NAME,
+        schoolName: resolvedSchoolName,
         ...(resolvedKelas ? { kelas: resolvedKelas } : {}),
         approvalStatus: 'approved',
         reviewedBy: existingData?.reviewedBy || (isAdminAccount ? uid : ''),
@@ -385,6 +394,45 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
     [user]
   );
 
+  const updateOwnProfile = useCallback(
+    async (updates: { displayName: string; schoolName: string; kelas: string }) => {
+      if (!user) return;
+      const cleanName = updates.displayName.trim().slice(0, 120);
+      const cleanSchool = updates.schoolName.trim().slice(0, 120);
+      const cleanKelas = updates.kelas.trim().slice(0, 20);
+
+      if (cleanName.length < 2) {
+        throw new Error('Nama lengkap minimal 2 karakter.');
+      }
+      if (cleanSchool.length < 2) {
+        throw new Error('Nama sekolah minimal 2 karakter.');
+      }
+
+      const teacherPath = `teachers/${user.uid}`;
+      try {
+        await updateDoc(doc(db, 'teachers', user.uid), {
+          displayName: cleanName,
+          schoolName: cleanSchool,
+          kelas: cleanKelas,
+          updatedAt: serverTimestamp(),
+        });
+        setTeacherProfile((prev) =>
+          prev
+            ? {
+                ...prev,
+                displayName: cleanName,
+                schoolName: cleanSchool,
+                kelas: cleanKelas,
+              }
+            : prev
+        );
+      } catch (error) {
+        handleFirestoreError(error, OperationType.UPDATE, teacherPath);
+      }
+    },
+    [user]
+  );
+
   const signOutTeacher = useCallback(async () => {
     syncedUidRef.current = null;
     await signOut(auth);
@@ -411,6 +459,7 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
         clearAuthError,
         signInTeacherWithGoogle,
         updateTeacherClass,
+        updateOwnProfile,
         signOutTeacher,
       }}
     >
