@@ -20,26 +20,29 @@ const jakarta = Plus_Jakarta_Sans({
 
 const jetbrains = JetBrains_Mono({
   subsets: ['latin'],
-  weight: ['400', '500', '600'],
   variable: '--font-jetbrains',
   display: 'swap',
 });
 
 export const metadata: Metadata = {
-  title: 'Exambogo — Aplikasi Ujian Online SD BOPKRI Gondolayu',
+  title: 'Exambogo — Portal Ujian Online SD BOPKRI Gondolayu',
   description:
-    'Aplikasi ujian online ramah anak SD BOPKRI Gondolayu dengan pengawas otomatis, login NISN siswa, login Google OAuth guru, sinkronisasi real-time Firebase, analitik nilai, dan ekspor laporan PDF.',
+    'Portal ujian online resmi SD BOPKRI Gondolayu Yogyakarta dengan pengawas otomatis, login NISN siswa, verifikasi guru Google OAuth, dan laporan PDF.',
+  icons: {
+    icon: '/logo-bogota.png',
+    apple: '/logo-bogota.png',
+  },
   openGraph: {
-    title: 'Exambogo — Aplikasi Ujian Online SD BOPKRI Gondolayu',
+    title: 'Exambogo — Portal Ujian Online SD BOPKRI Gondolayu',
     description:
-      'Platform ujian online aman dengan pengawas otomatis dan laporan nilai instan untuk SD BOPKRI Gondolayu.',
+      'Portal ujian online aman dengan pengawas otomatis dan laporan nilai PDF instan untuk SD BOPKRI Gondolayu.',
     type: 'website',
   },
   twitter: {
     card: 'summary_large_image',
     title: 'Exambogo — SD BOPKRI Gondolayu',
     description:
-      'Aplikasi ujian online aman ramah anak dengan pengawas otomatis dan laporan nilai PDF instan.',
+      'Portal ujian online aman ramah anak dengan pengawas otomatis dan laporan nilai PDF instan.',
   },
 };
 
@@ -49,7 +52,10 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
       lang="id"
       className={`${outfit.variable} ${jakarta.variable} ${jetbrains.variable}`}
     >
-      <body suppressHydrationWarning className="min-h-screen bg-[#F7F9FC] text-slate-900">
+      <body
+        suppressHydrationWarning
+        className="min-h-screen bg-[#F8FAFC] text-[#0F172A] font-sans antialiased selection:bg-emerald-700 selection:text-white"
+      >
         <ErrorBoundary>
           <FirebaseProvider>{children}</FirebaseProvider>
         </ErrorBoundary>

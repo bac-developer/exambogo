@@ -37,7 +37,7 @@ export default function HomePage() {
   };
 
   return (
-    <div className="min-h-screen flex flex-col bg-[#F7F9FC] text-slate-900">
+    <div className="min-h-screen flex flex-col bg-[#F8FAFC] text-[#0F172A]">
       <Navbar
         activeView={activeView}
         onNavigate={handleNavigate}
@@ -45,7 +45,7 @@ export default function HomePage() {
       />
 
       {authError && activeView !== 'teacher' && (
-        <div className="max-w-7xl w-full mx-auto px-6 pt-4">
+        <div className="max-w-6xl w-full mx-auto px-4 sm:px-6 pt-4">
           <div className="p-4 rounded-xl bg-red-50 border border-red-200 text-sm text-red-700 flex items-start justify-between gap-3">
             <div className="flex items-start gap-2.5">
               <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
@@ -63,7 +63,7 @@ export default function HomePage() {
         </div>
       )}
 
-      <main className="flex-1">
+      <main className="flex-1 flex flex-col">
         <AnimatePresence mode="wait">
           <motion.div
             key={activeView}
@@ -71,6 +71,7 @@ export default function HomePage() {
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: -6 }}
             transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
+            className="flex-1 flex flex-col"
           >
             {activeView === 'home' && (
               <PortalHome
@@ -93,12 +94,12 @@ export default function HomePage() {
         </AnimatePresence>
       </main>
 
-      <footer className="border-t border-slate-200 bg-white">
-        <div className="max-w-7xl mx-auto px-6 py-5 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-slate-500">
+      <footer className="border-t border-slate-200/80 bg-white">
+        <div className="max-w-6xl mx-auto px-4 sm:px-6 py-4 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-slate-500">
           <p>
             © {new Date().getFullYear()} Exambogo · {SCHOOL_NAME}, Yogyakarta
           </p>
-          <p>Ujian Online Aman dengan Pengawas Otomatis &amp; Laporan Nilai PDF</p>
+          <p>Portal Ujian Online &amp; Evaluasi Belajar Sekolah</p>
         </div>
       </footer>
     </div>
