@@ -28,6 +28,7 @@ import {
   collection,
   deleteDoc,
   doc,
+  getDoc,
   getDocs,
   limit,
   orderBy,
@@ -95,9 +96,13 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
     authError,
     authNotice,
     signInTeacherWithGoogle,
+    updateTeacherClass,
   } = useFirebase();
 
   const [activeTab, setActiveTab] = useState<TeacherTab>('monitor');
+  const [dashboardKelasFilter, setDashboardKelasFilter] = useState<string>('all');
+  const [savingTeacherKelas, setSavingTeacherKelas] = useState(false);
+  const [teacherKelasSaved, setTeacherKelasSaved] = useState(false);
 
   const [exams, setExams] = useState<ExamRecord[]>([]);
   const [students, setStudents] = useState<StudentRecord[]>([]);
@@ -145,6 +150,7 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
   const [stuNama, setStuNama] = useState('');
   const [stuKelas, setStuKelas] = useState('1.1');
   const [studentSearch, setStudentSearch] = useState('');
+  const [studentError, setStudentError] = useState<string | null>(null);
   const [savingStudent, setSavingStudent] = useState(false);
 
   // Teacher Register Class Selection
@@ -174,25 +180,22 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
     preloadCrestImage(crestImg.src);
   }, []);
 
-  // Client-side data fetch (getDocs only, zero onSnapshot & zero Vercel API routes)
+  // Client-side data fetch (strictly scoped per user UID; getDocs only, zero onSnapshot)
   const fetchDashboardData = useCallback(async () => {
     if (!authReady || !uid || !isVerified || !isApprovedTeacher) return;
 
-    const examsQ = isAdmin
-      ? query(collection(db, 'exams'), limit(100))
-      : query(collection(db, 'exams'), where('teacherId', '==', uid), limit(100));
-
-    const studentsQ = isAdmin
-      ? query(collection(db, 'students'), limit(200))
-      : query(collection(db, 'students'), where('teacherId', '==', uid), limit(200));
-
-    const sessionsQ = isAdmin
-      ? query(collection(db, 'exam_sessions'), limit(150))
-      : query(collection(db, 'exam_sessions'), where('teacherId', '==', uid), limit(150));
-
-    const submissionsQ = isAdmin
-      ? query(collection(db, 'submissions'), limit(200))
-      : query(collection(db, 'submissions'), where('teacherId', '==', uid), limit(200));
+    const examsQ = query(collection(db, 'exams'), where('teacherId', '==', uid), limit(100));
+    const studentsQ = query(collection(db, 'students'), where('teacherId', '==', uid), limit(200));
+    const sessionsQ = query(
+      collection(db, 'exam_sessions'),
+      where('teacherId', '==', uid),
+      limit(150)
+    );
+    const submissionsQ = query(
+      collection(db, 'submissions'),
+      where('teacherId', '==', uid),
+      limit(200)
+    );
 
     try {
       const [examsSnap, studentsSnap, sessionsSnap, submissionsSnap] = await Promise.all([
@@ -204,10 +207,12 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
 
       const examsList = examsSnap.docs.map((d) => d.data() as ExamRecord);
       setExams(examsList);
-      if (examsList.length > 0) {
-        setSelectedExamId((prev) => prev || examsList[0].id);
-        setAnalyticsExamId((prev) => prev || examsList[0].id);
-      }
+      setSelectedExamId((prev) =>
+        examsList.some((e) => e.id === prev) ? prev : examsList[0]?.id || ''
+      );
+      setAnalyticsExamId((prev) =>
+        examsList.some((e) => e.id === prev) ? prev : examsList[0]?.id || ''
+      );
 
       setStudents(studentsSnap.docs.map((d) => d.data() as StudentRecord));
       setSessions(sessionsSnap.docs.map((d) => d.data() as ExamSessionRecord));
@@ -297,15 +302,20 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
     setSeeding(true);
     setSeedMessage(null);
     try {
+      const preferredKelas =
+        dashboardKelasFilter !== 'all'
+          ? dashboardKelasFilter
+          : teacherProfile?.kelas || '1.1';
       const res = await seedSampleSchoolData(
         user.uid,
-        teacherProfile?.displayName || user.displayName || 'Guru SD BOPKRI'
+        teacherProfile?.displayName || user.displayName || 'Guru SD BOPKRI',
+        preferredKelas
       );
       setSelectedExamId(res.examId);
       setAnalyticsExamId(res.examId);
       await fetchDashboardData();
       setSeedMessage(
-        `Berhasil memuat data contoh: Ujian Matematika (${res.accessCode}) & 3 NISN siswa (${res.sampleNisns.join(', ')}).`
+        `Berhasil memuat data contoh akun Anda (Kelas ${preferredKelas}): Ujian Matematika (${res.accessCode}) & 3 NISN siswa (${res.sampleNisns.join(', ')}).`
       );
     } finally {
       setSeeding(false);
@@ -493,15 +503,26 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
     const cleanNisn = stuNisn.trim().replace(/[^0-9]/g, '');
     if (!/^[0-9]{8,20}$/.test(cleanNisn) || stuNama.trim().length < 2) return;
 
+    setStudentError(null);
     setSavingStudent(true);
     try {
+      const existingSnap = await getDoc(doc(db, 'students', cleanNisn));
+      if (existingSnap.exists() && existingSnap.data()?.teacherId !== user.uid) {
+        setStudentError(
+          `NISN ${cleanNisn} sudah terdaftar oleh akun guru lain. Gunakan NISN yang berbeda.`
+        );
+        return;
+      }
+
       await setDoc(doc(db, 'students', cleanNisn), {
         nisn: cleanNisn,
         nama: stuNama.trim().slice(0, 100),
         kelas: stuKelas.trim().slice(0, 20) || '1.1',
         active: true,
         teacherId: user.uid,
-        createdAt: serverTimestamp(),
+        createdAt: existingSnap.exists()
+          ? existingSnap.data()?.createdAt || serverTimestamp()
+          : serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
       setStuNisn('');
@@ -671,31 +692,91 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
     }
   };
 
+  const handleDashboardClassChange = (nextClass: string) => {
+    setDashboardKelasFilter(nextClass);
+    const matchingExams =
+      nextClass === 'all' ? exams : exams.filter((e) => e.kelas === nextClass);
+    setSelectedExamId(matchingExams[0]?.id || '');
+    setAnalyticsExamId(matchingExams[0]?.id || '');
+    setGradeFilterExamId('all');
+    if (nextClass !== 'all') {
+      setStuKelas(nextClass);
+      setNewExamKelas(nextClass);
+    }
+  };
+
+  const handleTeacherProfileClassChange = async (nextClass: string) => {
+    setSavingTeacherKelas(true);
+    setTeacherKelasSaved(false);
+    try {
+      await updateTeacherClass(nextClass);
+      if (nextClass) {
+        setStuKelas(nextClass);
+        setNewExamKelas(nextClass);
+      }
+      setTeacherKelasSaved(true);
+      window.setTimeout(() => setTeacherKelasSaved(false), 2000);
+    } finally {
+      setSavingTeacherKelas(false);
+    }
+  };
+
+  const classFilteredExams = useMemo(() => {
+    if (dashboardKelasFilter === 'all') return exams;
+    return exams.filter((e) => e.kelas === dashboardKelasFilter);
+  }, [exams, dashboardKelasFilter]);
+
+  const classFilteredStudents = useMemo(() => {
+    if (dashboardKelasFilter === 'all') return students;
+    return students.filter((s) => s.kelas === dashboardKelasFilter);
+  }, [students, dashboardKelasFilter]);
+
+  const classFilteredSessions = useMemo(() => {
+    if (dashboardKelasFilter === 'all') return sessions;
+    return sessions.filter(
+      (s) =>
+        s.studentKelas === dashboardKelasFilter ||
+        exams.find((e) => e.id === s.examId)?.kelas === dashboardKelasFilter
+    );
+  }, [sessions, exams, dashboardKelasFilter]);
+
+  const classFilteredSubmissions = useMemo(() => {
+    if (dashboardKelasFilter === 'all') return submissions;
+    return submissions.filter(
+      (s) =>
+        s.studentKelas === dashboardKelasFilter ||
+        exams.find((e) => e.id === s.examId)?.kelas === dashboardKelasFilter
+    );
+  }, [submissions, exams, dashboardKelasFilter]);
+
   const filteredStudents = useMemo(() => {
     const q = studentSearch.trim().toLowerCase();
-    if (!q) return students;
-    return students.filter(
+    if (!q) return classFilteredStudents;
+    return classFilteredStudents.filter(
       (s) =>
         s.nisn.includes(q) ||
         s.nama.toLowerCase().includes(q) ||
         s.kelas.toLowerCase().includes(q)
     );
-  }, [students, studentSearch]);
+  }, [classFilteredStudents, studentSearch]);
 
   const filteredSubmissions = useMemo(() => {
-    if (gradeFilterExamId === 'all') return submissions;
-    return submissions.filter((s) => s.examId === gradeFilterExamId);
-  }, [submissions, gradeFilterExamId]);
+    if (gradeFilterExamId === 'all') return classFilteredSubmissions;
+    return classFilteredSubmissions.filter((s) => s.examId === gradeFilterExamId);
+  }, [classFilteredSubmissions, gradeFilterExamId]);
 
   const selectedAnalyticsExam = useMemo(
-    () => exams.find((e) => e.id === analyticsExamId) || exams[0] || null,
-    [exams, analyticsExamId]
+    () =>
+      classFilteredExams.find((e) => e.id === analyticsExamId) ||
+      classFilteredExams[0] ||
+      null,
+    [classFilteredExams, analyticsExamId]
   );
 
   const analyticsStats = useMemo(() => {
     const targetList = selectedAnalyticsExam
-      ? submissions.filter((s) => s.examId === selectedAnalyticsExam.id)
-      : submissions;
+      ? classFilteredSubmissions.filter((s) => s.examId === selectedAnalyticsExam.id)
+      : classFilteredSubmissions;
     const total = targetList.length;
     const avg =
       total > 0
@@ -716,7 +797,7 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
     const maxBucket = Math.max(1, ...buckets.map((b) => b.count));
 
     return { targetList, total, avg, highest, passed, passRate, cleanProctor, buckets, maxBucket };
-  }, [submissions, selectedAnalyticsExam]);
+  }, [classFilteredSubmissions, selectedAnalyticsExam]);
 
   const pendingTeachers = useMemo(
     () =>
@@ -734,12 +815,16 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
       const selectedFilterExam =
         gradeFilterExamId === 'all'
           ? null
-          : exams.find((e) => e.id === gradeFilterExamId) || null;
-      const filterTitle = selectedFilterExam ? selectedFilterExam.title : 'Semua Ujian';
+          : classFilteredExams.find((e) => e.id === gradeFilterExamId) || null;
+      const filterTitle = selectedFilterExam
+        ? selectedFilterExam.title
+        : dashboardKelasFilter !== 'all'
+          ? `Semua Ujian Kelas ${dashboardKelasFilter}`
+          : 'Semua Ujian';
       const teacherName = teacherProfile?.displayName || user?.displayName || 'Guru SD BOPKRI';
       const result = downloadAllGradesRecapPdf(
         filteredSubmissions,
-        exams,
+        classFilteredExams,
         teacherName,
         filterTitle,
         crestImg.src
@@ -764,8 +849,8 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
       } else {
         const teacherName = teacherProfile?.displayName || user?.displayName || 'Guru SD BOPKRI';
         const result = downloadAllGradesRecapPdf(
-          submissions,
-          exams,
+          classFilteredSubmissions,
+          classFilteredExams,
           teacherName,
           'Rekap Analitik Nilai',
           crestImg.src
@@ -890,57 +975,120 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
 
   return (
     <section className="max-w-7xl mx-auto px-6 py-8 space-y-6">
-      {/* Header Summary */}
-      <div className="bg-white border border-slate-200 rounded-2xl p-6 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-        <div className="space-y-1">
-          <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
-            <span>{SCHOOL_NAME}</span>
-            {teacherProfile?.kelas && (
-              <>
-                <span aria-hidden="true">·</span>
-                <span>Kelas {teacherProfile.kelas}</span>
-              </>
-            )}
-            <span aria-hidden="true">·</span>
-            <span>{isAdmin ? 'Admin Sekolah' : 'Guru Terverifikasi'}</span>
-            <span aria-hidden="true">·</span>
-            <span>{user.email}</span>
+      {/* Header Summary + Pilihan Kelas 1.1 – 6.2 */}
+      <div className="bg-white border border-slate-200 rounded-2xl p-6 space-y-5">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          <div className="space-y-1">
+            <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
+              <span>{SCHOOL_NAME}</span>
+              {teacherProfile?.kelas && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="font-semibold text-[#0B4F3C]">
+                    Kelas {teacherProfile.kelas}
+                  </span>
+                </>
+              )}
+              <span aria-hidden="true">·</span>
+              <span>{isAdmin ? 'Superadmin Sekolah' : 'Guru Terverifikasi'}</span>
+              <span aria-hidden="true">·</span>
+              <span>{user.email}</span>
+            </div>
+            <h1 className="text-2xl font-bold text-slate-900">
+              Selamat Datang, {teacherProfile?.displayName || user.displayName}
+            </h1>
           </div>
-          <h1 className="text-2xl font-bold text-slate-900">
-            Selamat Datang, {teacherProfile?.displayName || user.displayName}
-          </h1>
-        </div>
 
-        <div className="flex flex-wrap items-center gap-3">
-          <button
-            type="button"
-            disabled={refreshingData}
-            onClick={() => void handleManualRefresh()}
-            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl border border-slate-300 bg-white text-slate-700 text-xs font-semibold hover:bg-slate-50 transition-colors cursor-pointer disabled:opacity-60"
-          >
-            <RefreshCw className={`w-4 h-4 text-blue-700 ${refreshingData ? 'animate-spin' : ''}`} />
-            {refreshingData ? 'Menyegarkan...' : 'Segarkan Data'}
-          </button>
-
-          <button
-            type="button"
-            disabled={seeding}
-            onClick={() => void handleSeedSample()}
-            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl border border-slate-300 bg-white text-slate-700 text-xs font-semibold hover:bg-slate-50 transition-colors cursor-pointer disabled:opacity-60"
-          >
-            <Database className="w-4 h-4 text-blue-700" />
-            {seeding ? 'Menyiapkan Data...' : 'Siapkan Data Contoh SD BOPKRI'}
-          </button>
-
-          {onQuickTestStudent && (
+          <div className="flex flex-wrap items-center gap-3">
             <button
               type="button"
-              onClick={() => onQuickTestStudent('0123456789', 'MTK6A1')}
-              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-blue-700 text-white text-xs font-semibold hover:bg-blue-800 transition-colors cursor-pointer"
+              disabled={refreshingData}
+              onClick={() => void handleManualRefresh()}
+              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl border border-slate-300 bg-white text-slate-700 text-xs font-semibold hover:bg-slate-50 transition-colors cursor-pointer disabled:opacity-60"
             >
-              Uji Coba Ruang Siswa
+              <RefreshCw className={`w-4 h-4 text-blue-700 ${refreshingData ? 'animate-spin' : ''}`} />
+              {refreshingData ? 'Menyegarkan...' : 'Segarkan Data'}
             </button>
-          )}
+
+            <button
+              type="button"
+              disabled={seeding}
+              onClick={() => void handleSeedSample()}
+              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl border border-slate-300 bg-white text-slate-700 text-xs font-semibold hover:bg-slate-50 transition-colors cursor-pointer disabled:opacity-60"
+            >
+              <Database className="w-4 h-4 text-blue-700" />
+              {seeding ? 'Menyiapkan Data...' : 'Siapkan Data Contoh Akun Ini'}
+            </button>
+
+            {onQuickTestStudent && (
+              <button
+                type="button"
+                onClick={() =>
+                  onQuickTestStudent(
+                    classFilteredStudents[0]?.nisn || students[0]?.nisn || '0123456789',
+                    classFilteredExams[0]?.accessCode || exams[0]?.accessCode || 'MTK6A1'
+                  )
+                }
+                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-blue-700 text-white text-xs font-semibold hover:bg-blue-800 transition-colors cursor-pointer"
+              >
+                Uji Coba Ruang Siswa
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Pilihan Kelas 1.1 – 6.2 langsung di Dashboard Guru */}
+        <div className="pt-4 border-t border-slate-100 flex flex-col md:flex-row md:items-center justify-between gap-4">
+          <div className="flex flex-wrap items-center gap-3">
+            <label
+              htmlFor="dashboard-kelas-filter"
+              className="text-xs font-semibold text-slate-700 whitespace-nowrap"
+            >
+              Pilihan Kelas Dashboard (1.1 – 6.2):
+            </label>
+            <select
+              id="dashboard-kelas-filter"
+              value={dashboardKelasFilter}
+              onChange={(e) => handleDashboardClassChange(e.target.value)}
+              className="h-9 px-3 rounded-xl border border-slate-300 bg-white text-xs font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-600 cursor-pointer"
+            >
+              <option value="all">Semua Kelas (1.1 – 6.2)</option>
+              {CLASS_OPTIONS.map((cls) => (
+                <option key={cls} value={cls}>
+                  Kelas {cls}
+                </option>
+              ))}
+            </select>
+            <span className="text-xs text-slate-500">
+              Data siswa, nilai, &amp; bank soal terpisah khusus akun Anda ({user.email})
+            </span>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2.5">
+            <label
+              htmlFor="teacher-profile-kelas-select"
+              className="text-xs font-medium text-slate-600 whitespace-nowrap"
+            >
+              Kelas Mengajar Saya:
+            </label>
+            <select
+              id="teacher-profile-kelas-select"
+              disabled={savingTeacherKelas}
+              value={teacherProfile?.kelas || ''}
+              onChange={(e) => void handleTeacherProfileClassChange(e.target.value)}
+              className="h-9 px-3 rounded-xl border border-slate-300 bg-white text-xs font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-600 cursor-pointer disabled:opacity-60"
+            >
+              <option value="">Pilih Kelas (1.1 – 6.2)</option>
+              {CLASS_OPTIONS.map((cls) => (
+                <option key={cls} value={cls}>
+                  Kelas {cls}
+                </option>
+              ))}
+            </select>
+            {teacherKelasSaved && (
+              <span className="text-xs font-semibold text-emerald-700">Tersimpan</span>
+            )}
+          </div>
         </div>
       </div>
 
@@ -996,25 +1144,25 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
         <div className="bg-white border border-slate-200 rounded-2xl p-5">
           <p className="text-xs text-slate-500">Sesi Ujian Aktif</p>
           <p className="text-2xl font-bold font-mono tabular-nums text-slate-900 mt-1">
-            {exams.filter((e) => e.status === 'active').length} / {exams.length}
+            {classFilteredExams.filter((e) => e.status === 'active').length} / {classFilteredExams.length}
           </p>
         </div>
         <div className="bg-white border border-slate-200 rounded-2xl p-5">
           <p className="text-xs text-slate-500">Siswa Terdaftar (NISN)</p>
           <p className="text-2xl font-bold font-mono tabular-nums text-slate-900 mt-1">
-            {students.length}
+            {classFilteredStudents.length}
           </p>
         </div>
         <div className="bg-white border border-slate-200 rounded-2xl p-5">
           <p className="text-xs text-slate-500">Sedang Mengerjakan</p>
           <p className="text-2xl font-bold font-mono tabular-nums text-blue-700 mt-1">
-            {sessions.filter((s) => s.status === 'in_progress' || s.status === 'flagged').length}
+            {classFilteredSessions.filter((s) => s.status === 'in_progress' || s.status === 'flagged').length}
           </p>
         </div>
         <div className="bg-white border border-slate-200 rounded-2xl p-5">
           <p className="text-xs text-slate-500">Nilai Masuk</p>
           <p className="text-2xl font-bold font-mono tabular-nums text-emerald-700 mt-1">
-            {submissions.length}
+            {classFilteredSubmissions.length}
           </p>
         </div>
       </div>
@@ -1070,10 +1218,11 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
             </button>
           </div>
 
-          {sessions.length === 0 ? (
+          {classFilteredSessions.length === 0 ? (
             <div className="p-10 text-center space-y-2">
               <p className="text-sm font-medium text-slate-700">
-                Belum ada siswa yang sedang mengerjakan ujian.
+                Belum ada siswa yang sedang mengerjakan ujian
+                {dashboardKelasFilter !== 'all' ? ` untuk Kelas ${dashboardKelasFilter}` : ''}.
               </p>
               <p className="text-xs text-slate-500">
                 Bagikan Kode Sesi kepada siswa, lalu klik Segarkan Data untuk melihat progres mereka.
@@ -1094,7 +1243,7 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200 text-sm">
-                  {sessions.map((sess) => (
+                  {classFilteredSessions.map((sess) => (
                     <tr key={sess.sessionId} className="hover:bg-slate-50/70">
                       <td className="py-3.5 px-4">
                         <p className="font-semibold text-slate-900">{sess.studentName}</p>
@@ -1318,12 +1467,18 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
             </form>
 
             <div className="bg-white border border-slate-200 rounded-2xl p-6 space-y-3">
-              <h3 className="text-sm font-bold text-slate-900">Daftar Sesi Ujian</h3>
-              {exams.length === 0 ? (
-                <p className="text-xs text-slate-500">Belum ada ujian dibuat.</p>
+              <h3 className="text-sm font-bold text-slate-900">
+                Daftar Sesi Ujian
+                {dashboardKelasFilter !== 'all' ? ` (Kelas ${dashboardKelasFilter})` : ''}
+              </h3>
+              {classFilteredExams.length === 0 ? (
+                <p className="text-xs text-slate-500">
+                  Belum ada ujian dibuat
+                  {dashboardKelasFilter !== 'all' ? ` untuk Kelas ${dashboardKelasFilter}` : ''}.
+                </p>
               ) : (
                 <div className="space-y-2.5">
-                  {exams.map((ex) => {
+                  {classFilteredExams.map((ex) => {
                     const isSel = ex.id === selectedExamId;
                     return (
                       <div
@@ -1342,7 +1497,7 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
                           >
                             <p className="text-sm font-semibold text-slate-900">{ex.title}</p>
                             <p className="text-xs text-slate-500 font-mono tabular-nums mt-0.5">
-                              Kode: {ex.accessCode} · {ex.durationMinutes} mnt · {ex.questionCount} soal
+                              Kelas {ex.kelas} · Kode: {ex.accessCode} · {ex.durationMinutes} mnt · {ex.questionCount} soal
                             </p>
                           </button>
                           <select
@@ -1680,6 +1835,11 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
                 </select>
               </div>
             </div>
+            {studentError && (
+              <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs text-red-700">
+                {studentError}
+              </div>
+            )}
             <button
               type="submit"
               disabled={savingStudent}
@@ -1781,9 +1941,9 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
                 className="h-9 px-3 rounded-xl border border-slate-300 bg-white text-xs font-medium text-slate-700"
               >
                 <option value="all">Semua Ujian</option>
-                {exams.map((ex) => (
+                {classFilteredExams.map((ex) => (
                   <option key={ex.id} value={ex.id}>
-                    {ex.title}
+                    {ex.title} (Kelas {ex.kelas})
                   </option>
                 ))}
               </select>
@@ -1899,8 +2059,10 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
                 onChange={(e) => setAnalyticsExamId(e.target.value)}
                 className="h-10 px-3 rounded-xl border border-slate-300 bg-white text-sm font-medium text-slate-800"
               >
-                {exams.length === 0 && <option value="">Belum ada ujian</option>}
-                {exams.map((ex) => (
+                {classFilteredExams.length === 0 && (
+                  <option value="">Belum ada ujian</option>
+                )}
+                {classFilteredExams.map((ex) => (
                   <option key={ex.id} value={ex.id}>
                     {ex.title} (Kelas {ex.kelas})
                   </option>

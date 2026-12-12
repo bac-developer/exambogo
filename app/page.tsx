@@ -15,7 +15,7 @@ export default function HomePage() {
   const [examInProgress, setExamInProgress] = useState(false);
   const [prefillNisn, setPrefillNisn] = useState('');
   const [prefillCode, setPrefillCode] = useState('');
-  const { authError, clearAuthError } = useFirebase();
+  const { user, authError, clearAuthError } = useFirebase();
 
   const handleNavigate = (view: ActivePortalView, sectionId?: string) => {
     if (examInProgress) return;
@@ -88,7 +88,10 @@ export default function HomePage() {
               />
             )}
             {activeView === 'teacher' && (
-              <TeacherDashboard onQuickTestStudent={handleQuickTestStudent} />
+              <TeacherDashboard
+                key={user?.uid || 'guest'}
+                onQuickTestStudent={handleQuickTestStudent}
+              />
             )}
           </motion.div>
         </AnimatePresence>

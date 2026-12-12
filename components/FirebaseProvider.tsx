@@ -50,6 +50,7 @@ interface FirebaseContextValue {
   authNotice: AuthNotice | null;
   clearAuthError: () => void;
   signInTeacherWithGoogle: (selectedKelas?: string) => Promise<SignInOutcome>;
+  updateTeacherClass: (kelas: string) => Promise<void>;
   signOutTeacher: () => Promise<void>;
 }
 
@@ -359,6 +360,31 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
     [syncTeacherProfile]
   );
 
+  const updateTeacherClass = useCallback(
+    async (kelas: string) => {
+      if (!user) return;
+      const cleanKelas = kelas.trim().slice(0, 20);
+      const teacherPath = `teachers/${user.uid}`;
+      try {
+        await updateDoc(doc(db, 'teachers', user.uid), {
+          kelas: cleanKelas,
+          updatedAt: serverTimestamp(),
+        });
+        setTeacherProfile((prev) =>
+          prev
+            ? {
+                ...prev,
+                kelas: cleanKelas,
+              }
+            : prev
+        );
+      } catch (error) {
+        handleFirestoreError(error, OperationType.UPDATE, teacherPath);
+      }
+    },
+    [user]
+  );
+
   const signOutTeacher = useCallback(async () => {
     syncedUidRef.current = null;
     await signOut(auth);
@@ -384,6 +410,7 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
         authNotice,
         clearAuthError,
         signInTeacherWithGoogle,
+        updateTeacherClass,
         signOutTeacher,
       }}
     >
