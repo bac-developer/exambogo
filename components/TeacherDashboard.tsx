@@ -66,6 +66,7 @@ import {
   TeacherProfile,
 } from '@/lib/types';
 import {
+  BOGOTA_LOGO_SRC,
   computeFinalScore,
   downloadAllGradesRecapPdf,
   downloadClassAnalyticsPdf,
@@ -85,7 +86,6 @@ import {
   parseStudentsFile,
 } from '@/lib/spreadsheetImport';
 import { PdfPreviewModal } from './PdfPreviewModal';
-import crestImg from '@/src/assets/images/badge_bopkri_crest_1796906658807.jpg';
 
 type TeacherTab = 'monitor' | 'exams' | 'students' | 'grades' | 'analytics' | 'approvals';
 
@@ -229,7 +229,7 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
   );
 
   useEffect(() => {
-    preloadCrestImage(crestImg.src);
+    preloadCrestImage(BOGOTA_LOGO_SRC);
   }, []);
 
   // Client-side data fetch (strictly scoped per user UID; getDocs only, zero onSnapshot)
@@ -1169,7 +1169,7 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
   const handleDownloadSingleStudentPdf = (sub: SubmissionRecord, kkm: number) => {
     setPdfError(null);
     try {
-      const result = downloadStudentReportPdf(sub, kkm, crestImg.src);
+      const result = downloadStudentReportPdf(sub, kkm, BOGOTA_LOGO_SRC);
       setPdfPreview(result);
     } catch (error) {
       console.error('Gagal mengunduh PDF siswa:', error);
@@ -1312,7 +1312,7 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
         classFilteredExams,
         teacherName,
         filterTitle,
-        crestImg.src
+        BOGOTA_LOGO_SRC
       );
       setPdfPreview(result);
     } catch (error) {
@@ -1328,7 +1328,7 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
         const result = downloadClassAnalyticsPdf(
           selectedAnalyticsExam,
           analyticsStats.targetList,
-          crestImg.src
+          BOGOTA_LOGO_SRC
         );
         setPdfPreview(result);
       } else {
@@ -1338,7 +1338,7 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
           classFilteredExams,
           teacherName,
           'Rekap Analitik Nilai',
-          crestImg.src
+          BOGOTA_LOGO_SRC
         );
         setPdfPreview(result);
       }

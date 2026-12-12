@@ -14,6 +14,8 @@ export interface GeneratedPdfResult {
   blobUrl: string;
 }
 
+export const BOGOTA_LOGO_SRC = '/logo-bogota.png';
+
 const crestDataUrlCache = new Map<string, string>();
 const crestPendingCache = new Set<string>();
 
@@ -33,7 +35,7 @@ export function isSafeImageUrl(url?: string): boolean {
  * Preloads the school crest image synchronously into memory so PDF downloads
  * execute within the user click activation gesture (required inside sandboxed iframes).
  */
-export function preloadCrestImage(src?: string): void {
+export function preloadCrestImage(src: string = BOGOTA_LOGO_SRC): void {
   if (!src || typeof window === 'undefined') return;
   if (crestDataUrlCache.has(src) || crestPendingCache.has(src)) return;
 
@@ -42,13 +44,29 @@ export function preloadCrestImage(src?: string): void {
   img.crossOrigin = 'anonymous';
   img.onload = () => {
     try {
+      const size = 256;
       const canvas = document.createElement('canvas');
-      canvas.width = img.width || 128;
-      canvas.height = img.height || 128;
+      canvas.width = size;
+      canvas.height = size;
       const ctx = canvas.getContext('2d');
       if (ctx) {
-        ctx.drawImage(img, 0, 0);
-        const dataUrl = canvas.toDataURL('image/jpeg', 0.9);
+        const w = img.naturalWidth || img.width || size;
+        const h = img.naturalHeight || img.height || size;
+        const pad = 18;
+        const maxDim = size - pad * 2;
+        const scale = Math.min(maxDim / w, maxDim / h);
+        const drawW = w * scale;
+        const drawH = h * scale;
+        const dx = (size - drawW) / 2;
+        const dy = (size - drawH) / 2;
+
+        ctx.fillStyle = '#FFFFFF';
+        ctx.beginPath();
+        ctx.arc(size / 2, size / 2, size / 2 - 2, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.drawImage(img, dx, dy, drawW, drawH);
+
+        const dataUrl = canvas.toDataURL('image/png');
         crestDataUrlCache.set(src, dataUrl);
       }
     } catch {
@@ -63,7 +81,7 @@ export function preloadCrestImage(src?: string): void {
   img.src = src;
 }
 
-function getCachedCrestDataUrl(src?: string): string | null {
+function getCachedCrestDataUrl(src: string = BOGOTA_LOGO_SRC): string | null {
   if (!src) return null;
   const cached = crestDataUrlCache.get(src);
   if (cached) return cached;
@@ -199,7 +217,7 @@ export async function evaluateSubmissionScores(
 export function downloadStudentReportPdf(
   submission: SubmissionRecord,
   passingGrade = 70,
-  crestSrc?: string
+  crestSrc: string = BOGOTA_LOGO_SRC
 ): GeneratedPdfResult {
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
   const crestDataUrl = getCachedCrestDataUrl(crestSrc);
@@ -210,7 +228,7 @@ export function downloadStudentReportPdf(
   doc.rect(0, 0, 210, 34, 'F');
 
   if (crestDataUrl) {
-    doc.addImage(crestDataUrl, 'JPEG', 14, 6, 22, 22);
+    doc.addImage(crestDataUrl, 'PNG', 14, 6, 22, 22);
   }
 
   doc.setTextColor(255, 255, 255);
@@ -318,7 +336,7 @@ export function downloadStudentReportPdf(
 export function downloadClassAnalyticsPdf(
   exam: ExamRecord,
   submissions: SubmissionRecord[],
-  crestSrc?: string
+  crestSrc: string = BOGOTA_LOGO_SRC
 ): GeneratedPdfResult {
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
   const crestDataUrl = getCachedCrestDataUrl(crestSrc);
@@ -328,7 +346,7 @@ export function downloadClassAnalyticsPdf(
   doc.rect(0, 0, 210, 34, 'F');
 
   if (crestDataUrl) {
-    doc.addImage(crestDataUrl, 'JPEG', 14, 6, 22, 22);
+    doc.addImage(crestDataUrl, 'PNG', 14, 6, 22, 22);
   }
 
   doc.setTextColor(255, 255, 255);
@@ -421,7 +439,7 @@ export function downloadAllGradesRecapPdf(
   exams: ExamRecord[],
   teacherName: string,
   filterTitle = 'Semua Ujian',
-  crestSrc?: string
+  crestSrc: string = BOGOTA_LOGO_SRC
 ): GeneratedPdfResult {
   const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
   const crestDataUrl = getCachedCrestDataUrl(crestSrc);
@@ -431,7 +449,7 @@ export function downloadAllGradesRecapPdf(
   doc.rect(0, 0, 297, 32, 'F');
 
   if (crestDataUrl) {
-    doc.addImage(crestDataUrl, 'JPEG', 14, 5, 22, 22);
+    doc.addImage(crestDataUrl, 'PNG', 14, 5, 22, 22);
   }
 
   doc.setTextColor(255, 255, 255);

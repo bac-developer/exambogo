@@ -44,6 +44,7 @@ import {
   SubmissionRecord,
 } from '@/lib/types';
 import {
+  BOGOTA_LOGO_SRC,
   downloadStudentReportPdf,
   evaluateSubmissionScores,
   formatTimer,
@@ -177,7 +178,7 @@ export function StudentExamPortal({
   const questionsRef = useRef<QuestionRecord[]>([]);
 
   useEffect(() => {
-    preloadCrestImage(crestImg.src);
+    preloadCrestImage(BOGOTA_LOGO_SRC);
   }, []);
 
   useEffect(() => {
@@ -790,7 +791,7 @@ export function StudentExamPortal({
     if (!submission || !exam) return;
     setPdfError(null);
     try {
-      const result = downloadStudentReportPdf(submission, exam.passingGrade, crestImg.src);
+      const result = downloadStudentReportPdf(submission, exam.passingGrade, BOGOTA_LOGO_SRC);
       setPdfPreview(result);
     } catch (error) {
       console.error('Gagal membuat PDF siswa:', error);
