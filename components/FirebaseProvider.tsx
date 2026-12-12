@@ -49,7 +49,7 @@ interface FirebaseContextValue {
   authError: string | null;
   authNotice: AuthNotice | null;
   clearAuthError: () => void;
-  signInTeacherWithGoogle: () => Promise<SignInOutcome>;
+  signInTeacherWithGoogle: (selectedKelas?: string) => Promise<SignInOutcome>;
   signOutTeacher: () => Promise<void>;
 }
 
@@ -66,6 +66,7 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
 
   const inFlightSyncRef = useRef<Record<string, Promise<SignInOutcome>>>({});
   const syncedUidRef = useRef<string | null>(null);
+  const pendingRegisterKelasRef = useRef<string | null>(null);
 
   const syncTeacherProfile = useCallback(async (firebaseUser: User): Promise<SignInOutcome> => {
     const uid = firebaseUser.uid;
@@ -111,6 +112,8 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
         handleFirestoreError(error, OperationType.GET, teacherPath);
       }
 
+      const chosenKelas = (pendingRegisterKelasRef.current || '').trim().slice(0, 20);
+
       if (!exists) {
         const initialStatus: TeacherApprovalStatus = isAdminAccount ? 'approved' : 'pending';
         const initialReviewedBy = isAdminAccount ? uid : '';
@@ -120,6 +123,7 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
             displayName,
             email,
             schoolName: SCHOOL_NAME,
+            ...(chosenKelas ? { kelas: chosenKelas } : {}),
             approvalStatus: initialStatus,
             reviewedBy: initialReviewedBy,
             createdAt: serverTimestamp(),
@@ -155,12 +159,14 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
           displayName,
           email,
           schoolName: SCHOOL_NAME,
+          ...(chosenKelas ? { kelas: chosenKelas } : {}),
           approvalStatus: 'approved',
           reviewedBy: uid,
         });
         return 'approved';
       }
 
+      const resolvedKelas = chosenKelas || existingData?.kelas || '';
       const existingUid = existingData?.uid || uid;
       const existingStatus = existingData?.approvalStatus;
       const effectiveStatus: TeacherApprovalStatus = isAdminAccount
@@ -170,14 +176,14 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
           : 'pending';
 
       if (!isAdminAccount && effectiveStatus !== 'approved') {
-        if (!existingStatus) {
+        if (!existingStatus || (chosenKelas && chosenKelas !== existingData?.kelas)) {
           try {
             await updateDoc(teacherRef, {
               displayName,
               email,
               schoolName: SCHOOL_NAME,
-              approvalStatus: 'pending',
-              reviewedBy: '',
+              ...(resolvedKelas ? { kelas: resolvedKelas } : {}),
+              ...(!existingStatus ? { approvalStatus: 'pending', reviewedBy: '' } : {}),
               updatedAt: serverTimestamp(),
             });
           } catch (error) {
@@ -220,6 +226,7 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
             displayName,
             email,
             schoolName: SCHOOL_NAME,
+            ...(resolvedKelas ? { kelas: resolvedKelas } : {}),
             approvalStatus: 'approved',
             reviewedBy: uid,
             updatedAt: serverTimestamp(),
@@ -229,6 +236,7 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
             displayName,
             email,
             schoolName: SCHOOL_NAME,
+            ...(resolvedKelas ? { kelas: resolvedKelas } : {}),
             updatedAt: serverTimestamp(),
           });
         }
@@ -245,6 +253,7 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
         displayName,
         email,
         schoolName: SCHOOL_NAME,
+        ...(resolvedKelas ? { kelas: resolvedKelas } : {}),
         approvalStatus: 'approved',
         reviewedBy: existingData?.reviewedBy || (isAdminAccount ? uid : ''),
       });
@@ -285,65 +294,70 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
     return unsubscribe;
   }, [syncTeacherProfile]);
 
-  const signInTeacherWithGoogle = useCallback(async (): Promise<SignInOutcome> => {
-    setAuthLoading(true);
-    setAuthError(null);
-    setAuthNotice(null);
-    try {
-      const result = await signInWithPopup(auth, googleProvider);
-      if (!result.user.emailVerified) {
-        await signOut(auth);
-        const msg = 'Akun Google Anda belum terverifikasi emailnya.';
-        setAuthError(msg);
-        setAuthNotice({
-          type: 'error',
-          title: 'Email Belum Terverifikasi',
-          message: msg,
-        });
+  const signInTeacherWithGoogle = useCallback(
+    async (selectedKelas?: string): Promise<SignInOutcome> => {
+      pendingRegisterKelasRef.current = selectedKelas?.trim() || null;
+      setAuthLoading(true);
+      setAuthError(null);
+      setAuthNotice(null);
+      try {
+        const result = await signInWithPopup(auth, googleProvider);
+        if (!result.user.emailVerified) {
+          await signOut(auth);
+          const msg = 'Akun Google Anda belum terverifikasi emailnya.';
+          setAuthError(msg);
+          setAuthNotice({
+            type: 'error',
+            title: 'Email Belum Terverifikasi',
+            message: msg,
+          });
+          return 'error';
+        }
+        const outcome = await syncTeacherProfile(result.user);
+        if (outcome === 'approved') {
+          setUser(result.user);
+        }
+        return outcome;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Gagal masuk dengan Google.';
+        if (msg.includes('popup-closed-by-user')) {
+          return 'cancelled';
+        }
+        if (msg.includes('auth/unauthorized-domain')) {
+          const host = typeof window !== 'undefined' ? window.location.hostname : 'domain ini';
+          const domainMsg = `Domain "${host}" belum terdaftar di Firebase Authorized Domains. Tambahkan "${host}" di Firebase Console -> Authentication -> Settings -> Authorized domains.`;
+          setAuthError(domainMsg);
+          setAuthNotice({
+            type: 'error',
+            title: 'Domain Belum Diotorisasi',
+            message: domainMsg,
+          });
+        } else if (msg.includes('auth/popup-blocked')) {
+          const blockMsg =
+            'Popup login Google diblokir browser. Izinkan popup untuk situs ini lalu coba lagi.';
+          setAuthError(blockMsg);
+          setAuthNotice({
+            type: 'error',
+            title: 'Popup Diblokir Browser',
+            message: blockMsg,
+          });
+        } else {
+          const genericMsg = 'Login Google dibatalkan atau gagal. Silakan coba lagi.';
+          setAuthError(genericMsg);
+          setAuthNotice({
+            type: 'error',
+            title: 'Login Google Gagal',
+            message: genericMsg,
+          });
+        }
         return 'error';
+      } finally {
+        pendingRegisterKelasRef.current = null;
+        setAuthLoading(false);
       }
-      const outcome = await syncTeacherProfile(result.user);
-      if (outcome === 'approved') {
-        setUser(result.user);
-      }
-      return outcome;
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Gagal masuk dengan Google.';
-      if (msg.includes('popup-closed-by-user')) {
-        return 'cancelled';
-      }
-      if (msg.includes('auth/unauthorized-domain')) {
-        const host = typeof window !== 'undefined' ? window.location.hostname : 'domain ini';
-        const domainMsg = `Domain "${host}" belum terdaftar di Firebase Authorized Domains. Tambahkan "${host}" di Firebase Console -> Authentication -> Settings -> Authorized domains.`;
-        setAuthError(domainMsg);
-        setAuthNotice({
-          type: 'error',
-          title: 'Domain Belum Diotorisasi',
-          message: domainMsg,
-        });
-      } else if (msg.includes('auth/popup-blocked')) {
-        const blockMsg =
-          'Popup login Google diblokir browser. Izinkan popup untuk situs ini lalu coba lagi.';
-        setAuthError(blockMsg);
-        setAuthNotice({
-          type: 'error',
-          title: 'Popup Diblokir Browser',
-          message: blockMsg,
-        });
-      } else {
-        const genericMsg = 'Login Google dibatalkan atau gagal. Silakan coba lagi.';
-        setAuthError(genericMsg);
-        setAuthNotice({
-          type: 'error',
-          title: 'Login Google Gagal',
-          message: genericMsg,
-        });
-      }
-      return 'error';
-    } finally {
-      setAuthLoading(false);
-    }
-  }, [syncTeacherProfile]);
+    },
+    [syncTeacherProfile]
+  );
 
   const signOutTeacher = useCallback(async () => {
     syncedUidRef.current = null;

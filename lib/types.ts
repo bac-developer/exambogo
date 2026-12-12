@@ -10,6 +10,7 @@ export interface TeacherProfile {
   displayName: string;
   email: string;
   schoolName: string;
+  kelas?: string;
   approvalStatus: TeacherApprovalStatus;
   reviewedBy: string;
   createdAt?: unknown;
@@ -123,5 +124,20 @@ export function isSuperAdminEmail(email?: string | null): boolean {
   if (!email) return false;
   return SUPER_ADMIN_EMAILS.includes(email.trim().toLowerCase());
 }
+
+export const CLASS_OPTIONS: readonly string[] = [
+  '1.1',
+  '1.2',
+  '2.1',
+  '2.2',
+  '3.1',
+  '3.2',
+  '4.1',
+  '4.2',
+  '5.1',
+  '5.2',
+  '6.1',
+  '6.2',
+];
 
 export const OPTION_LETTERS: MCOption[] = ['A', 'B', 'C', 'D'];

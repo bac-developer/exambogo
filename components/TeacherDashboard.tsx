@@ -44,6 +44,7 @@ import { useFirebase } from './FirebaseProvider';
 import { handleFirestoreError, OperationType } from '@/lib/firestoreErrors';
 import {
   AnswerKeyRecord,
+  CLASS_OPTIONS,
   ExamRecord,
   ExamSessionRecord,
   ExamStatus,
@@ -118,7 +119,7 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
   // Create Exam Form
   const [newExamTitle, setNewExamTitle] = useState('');
   const [newExamSubject, setNewExamSubject] = useState('');
-  const [newExamKelas, setNewExamKelas] = useState('6A');
+  const [newExamKelas, setNewExamKelas] = useState('1.1');
   const [newExamCode, setNewExamCode] = useState('');
   const [newExamDuration, setNewExamDuration] = useState(45);
   const [newExamKkm, setNewExamKkm] = useState(75);
@@ -142,9 +143,12 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
   // Add Student Form
   const [stuNisn, setStuNisn] = useState('');
   const [stuNama, setStuNama] = useState('');
-  const [stuKelas, setStuKelas] = useState('6A');
+  const [stuKelas, setStuKelas] = useState('1.1');
   const [studentSearch, setStudentSearch] = useState('');
   const [savingStudent, setSavingStudent] = useState(false);
+
+  // Teacher Register Class Selection
+  const [registerKelas, setRegisterKelas] = useState('1.1');
 
   // Grading Filter & Essay Modal
   const [gradeFilterExamId, setGradeFilterExamId] = useState<string>('all');
@@ -322,7 +326,7 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
         id: examId,
         title: newExamTitle.trim().slice(0, 140),
         subject: newExamSubject.trim().slice(0, 60) || 'Umum',
-        kelas: newExamKelas.trim().slice(0, 20) || '6A',
+        kelas: newExamKelas.trim().slice(0, 20) || '1.1',
         accessCode: cleanCode,
         durationMinutes: Math.min(240, Math.max(5, Number(newExamDuration) || 30)),
         passingGrade: Math.min(100, Math.max(0, Number(newExamKkm) || 70)),
@@ -494,7 +498,7 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
       await setDoc(doc(db, 'students', cleanNisn), {
         nisn: cleanNisn,
         nama: stuNama.trim().slice(0, 100),
-        kelas: stuKelas.trim().slice(0, 20) || '6A',
+        kelas: stuKelas.trim().slice(0, 20) || '1.1',
         active: true,
         teacherId: user.uid,
         createdAt: serverTimestamp(),
@@ -823,10 +827,31 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
             )
           )}
 
+          <div className="text-left space-y-1.5">
+            <label
+              htmlFor="teacher-register-kelas"
+              className="block text-xs font-medium text-slate-700"
+            >
+              Pilih Kelas (Saat Register Guru / Wali Kelas)
+            </label>
+            <select
+              id="teacher-register-kelas"
+              value={registerKelas}
+              onChange={(e) => setRegisterKelas(e.target.value)}
+              className="w-full h-11 px-3 rounded-xl border border-slate-300 bg-white text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
+            >
+              {CLASS_OPTIONS.map((cls) => (
+                <option key={cls} value={cls}>
+                  Kelas {cls}
+                </option>
+              ))}
+            </select>
+          </div>
+
           <button
             type="button"
             disabled={authLoading}
-            onClick={() => void signInTeacherWithGoogle()}
+            onClick={() => void signInTeacherWithGoogle(registerKelas)}
             className="w-full inline-flex items-center justify-center gap-2.5 h-12 rounded-xl bg-blue-700 text-white text-sm font-semibold hover:bg-blue-800 transition-colors cursor-pointer disabled:opacity-60"
           >
             <LogIn className="w-4 h-4" />
@@ -868,8 +893,14 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
       {/* Header Summary */}
       <div className="bg-white border border-slate-200 rounded-2xl p-6 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div className="space-y-1">
-          <div className="flex items-center gap-2 text-xs text-slate-500">
+          <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
             <span>{SCHOOL_NAME}</span>
+            {teacherProfile?.kelas && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span>Kelas {teacherProfile.kelas}</span>
+              </>
+            )}
             <span aria-hidden="true">·</span>
             <span>{isAdmin ? 'Admin Sekolah' : 'Guru Terverifikasi'}</span>
             <span aria-hidden="true">·</span>
@@ -1195,17 +1226,25 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
                     />
                   </div>
                   <div>
-                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                    <label
+                      htmlFor="new-exam-kelas"
+                      className="block text-xs font-medium text-slate-700 mb-1"
+                    >
                       Kelas
                     </label>
-                    <input
-                      type="text"
+                    <select
+                      id="new-exam-kelas"
                       required
                       value={newExamKelas}
                       onChange={(e) => setNewExamKelas(e.target.value)}
-                      placeholder="6A"
-                      className="w-full h-10 px-3 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-blue-600"
-                    />
+                      className="w-full h-10 px-3 rounded-xl border border-slate-300 bg-white text-sm focus:outline-none focus:ring-2 focus:ring-blue-600"
+                    >
+                      {CLASS_OPTIONS.map((cls) => (
+                        <option key={cls} value={cls}>
+                          Kelas {cls}
+                        </option>
+                      ))}
+                    </select>
                   </div>
                 </div>
                 <div className="grid grid-cols-2 gap-3">
@@ -1620,16 +1659,25 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
                 />
               </div>
               <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">Kelas</label>
-                <input
-                  type="text"
+                <label
+                  htmlFor="register-student-kelas"
+                  className="block text-xs font-medium text-slate-700 mb-1"
+                >
+                  Kelas (1.1 – 6.2)
+                </label>
+                <select
+                  id="register-student-kelas"
                   required
                   value={stuKelas}
                   onChange={(e) => setStuKelas(e.target.value)}
-                  placeholder="6A"
-                  maxLength={20}
-                  className="w-full h-10 px-3 rounded-xl border border-slate-300 text-sm"
-                />
+                  className="w-full h-10 px-3 rounded-xl border border-slate-300 bg-white text-sm focus:outline-none focus:ring-2 focus:ring-blue-600"
+                >
+                  {CLASS_OPTIONS.map((cls) => (
+                    <option key={cls} value={cls}>
+                      Kelas {cls}
+                    </option>
+                  ))}
+                </select>
               </div>
             </div>
             <button
@@ -1984,7 +2032,10 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
                       <tr key={t.uid} className="hover:bg-slate-50/70">
                         <td className="py-3.5 px-4">
                           <p className="font-semibold text-slate-900">{t.displayName}</p>
-                          <p className="text-xs text-slate-500">{t.schoolName}</p>
+                          <p className="text-xs text-slate-500">
+                            {t.schoolName}
+                            {t.kelas ? ` · Kelas ${t.kelas}` : ''}
+                          </p>
                         </td>
                         <td className="py-3.5 px-4 font-mono text-xs text-slate-700">
                           {t.email}
