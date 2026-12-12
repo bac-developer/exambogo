@@ -212,6 +212,15 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
     rowErrors?: ImportRowError[];
   } | null>(null);
 
+  // Delete Confirmation Modal (Sesi Ujian & Database Nilai)
+  const [deleteTarget, setDeleteTarget] = useState<
+    | { kind: 'exam'; exam: ExamRecord }
+    | { kind: 'submission'; submission: SubmissionRecord }
+    | { kind: 'all_submissions'; items: SubmissionRecord[]; label: string }
+    | null
+  >(null);
+  const [deletingItem, setDeletingItem] = useState(false);
+
   const uid = user?.uid;
   const isVerified = Boolean(user?.emailVerified);
   const isApprovedTeacher = Boolean(
@@ -428,6 +437,95 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
       await fetchDashboardData();
     } catch (error) {
       handleFirestoreError(error, OperationType.UPDATE, `exams/${exam.id}`);
+    }
+  };
+
+  const handleConfirmDelete = async () => {
+    if (!deleteTarget || deletingItem) return;
+    setDeletingItem(true);
+
+    try {
+      if (deleteTarget.kind === 'exam') {
+        const exam = deleteTarget.exam;
+        const [qSnap, kSnap, codeSnap] = await Promise.all([
+          getDocs(collection(db, 'exams', exam.id, 'questions')),
+          getDocs(collection(db, 'exams', exam.id, 'answer_keys')),
+          getDoc(doc(db, 'exam_codes', exam.accessCode)),
+        ]);
+
+        const subRefs = [...qSnap.docs.map((d) => d.ref), ...kSnap.docs.map((d) => d.ref)];
+        const CHUNK_SIZE = 400;
+        for (let i = 0; i < subRefs.length; i += CHUNK_SIZE) {
+          const batch = writeBatch(db);
+          for (const ref of subRefs.slice(i, i + CHUNK_SIZE)) {
+            batch.delete(ref);
+          }
+          await batch.commit();
+        }
+
+        const parentBatch = writeBatch(db);
+        parentBatch.delete(doc(db, 'exams', exam.id));
+        if (codeSnap.exists()) {
+          parentBatch.delete(doc(db, 'exam_codes', exam.accessCode));
+        }
+        await parentBatch.commit();
+
+        if (selectedExamId === exam.id) {
+          setSelectedExamId('');
+          setExamQuestions([]);
+          setAnswerKeys({});
+        }
+        setDeleteTarget(null);
+        setSeedMessage(`Sesi ujian "${exam.title}" beserta bank soalnya berhasil dihapus.`);
+        await fetchDashboardData();
+        return;
+      }
+
+      if (deleteTarget.kind === 'submission') {
+        const sub = deleteTarget.submission;
+        const batch = writeBatch(db);
+        batch.delete(doc(db, 'submissions', sub.submissionId));
+        if (sessions.some((s) => s.sessionId === sub.submissionId)) {
+          batch.delete(doc(db, 'exam_sessions', sub.submissionId));
+        }
+        await batch.commit();
+
+        setDeleteTarget(null);
+        setSeedMessage(`Nilai ujian "${sub.studentName}" (${sub.examTitle}) berhasil dihapus.`);
+        await fetchDashboardData();
+        return;
+      }
+
+      if (deleteTarget.kind === 'all_submissions') {
+        const items = deleteTarget.items;
+        const sessionIds = new Set(sessions.map((s) => s.sessionId));
+        const CHUNK_SIZE = 200;
+        for (let i = 0; i < items.length; i += CHUNK_SIZE) {
+          const chunk = items.slice(i, i + CHUNK_SIZE);
+          const batch = writeBatch(db);
+          for (const sub of chunk) {
+            batch.delete(doc(db, 'submissions', sub.submissionId));
+            if (sessionIds.has(sub.submissionId)) {
+              batch.delete(doc(db, 'exam_sessions', sub.submissionId));
+            }
+          }
+          await batch.commit();
+        }
+
+        setDeleteTarget(null);
+        setSeedMessage(`${items.length} data nilai berhasil dihapus.`);
+        await fetchDashboardData();
+      }
+    } catch (error) {
+      const targetPath =
+        deleteTarget.kind === 'exam'
+          ? `exams/${deleteTarget.exam.id}`
+          : deleteTarget.kind === 'submission'
+            ? `submissions/${deleteTarget.submission.submissionId}`
+            : 'submissions';
+      handleFirestoreError(error, OperationType.DELETE, targetPath);
+    } finally {
+      setDeletingItem(false);
     }
   };
 
@@ -1915,18 +2013,29 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
                               Kelas {ex.kelas} · Kode: {ex.accessCode} · {ex.durationMinutes} mnt · {ex.questionCount} soal
                             </p>
                           </button>
-                          <select
-                            value={ex.status}
-                            onChange={(e) =>
-                              void handleToggleExamStatus(ex, e.target.value as ExamStatus)
-                            }
-                            aria-label="Ubah status ujian"
-                            className="h-8 px-2 rounded-lg border border-slate-300 bg-white text-xs font-medium text-slate-700 cursor-pointer"
-                          >
-                            <option value="active">Aktif</option>
-                            <option value="draft">Draft</option>
-                            <option value="closed">Ditutup</option>
-                          </select>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <select
+                              value={ex.status}
+                              onChange={(e) =>
+                                void handleToggleExamStatus(ex, e.target.value as ExamStatus)
+                              }
+                              aria-label="Ubah status ujian"
+                              className="h-8 px-2 rounded-lg border border-slate-300 bg-white text-xs font-medium text-slate-700 cursor-pointer"
+                            >
+                              <option value="active">Aktif</option>
+                              <option value="draft">Draft</option>
+                              <option value="closed">Ditutup</option>
+                            </select>
+                            <button
+                              type="button"
+                              onClick={() => setDeleteTarget({ kind: 'exam', exam: ex })}
+                              className="p-1.5 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 cursor-pointer"
+                              aria-label={`Hapus sesi ujian ${ex.title}`}
+                              title="Hapus sesi ujian"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          </div>
                         </div>
                       </div>
                     );
@@ -2538,6 +2647,27 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
                 <FileDown className="w-3.5 h-3.5" />
                 Unduh Rekap Nilai PDF
               </button>
+
+              {filteredSubmissions.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setDeleteTarget({
+                      kind: 'all_submissions',
+                      items: filteredSubmissions,
+                      label:
+                        gradeFilterExamId === 'all'
+                          ? 'semua ujian yang ditampilkan'
+                          : classFilteredExams.find((e) => e.id === gradeFilterExamId)?.title ||
+                            'ujian terpilih',
+                    })
+                  }
+                  className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-xl border border-red-200 bg-white text-red-700 text-xs font-semibold hover:bg-red-50 cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  Hapus Semua Nilai
+                </button>
+              )}
             </div>
           </div>
 
@@ -2618,6 +2748,17 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
                           >
                             <FileDown className="w-3.5 h-3.5" />
                             PDF
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setDeleteTarget({ kind: 'submission', submission: sub })
+                            }
+                            className="p-1.5 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 cursor-pointer align-middle"
+                            aria-label={`Hapus nilai ${sub.studentName}`}
+                            title="Hapus nilai siswa"
+                          >
+                            <Trash2 className="w-4 h-4" />
                           </button>
                         </td>
                       </tr>
@@ -3149,6 +3290,112 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
                 className="px-5 py-2 rounded-xl bg-blue-700 text-white text-sm font-semibold hover:bg-blue-800 cursor-pointer disabled:opacity-60"
               >
                 {savingGrade ? 'Menyimpan...' : 'Simpan Nilai & Terbitkan'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Delete Confirmation Modal (Sesi Ujian & Database Nilai) */}
+      {deleteTarget && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="max-w-md w-full bg-white border border-slate-200 rounded-2xl p-6 space-y-5">
+            <div className="flex items-start justify-between gap-4 pb-3 border-b border-slate-200">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-red-50 border border-red-200 flex items-center justify-center text-red-600 shrink-0">
+                  <Trash2 className="w-4 h-4" />
+                </div>
+                <div>
+                  <h3 className="text-base font-bold text-slate-900">
+                    {deleteTarget.kind === 'exam'
+                      ? 'Hapus Sesi Ujian?'
+                      : deleteTarget.kind === 'submission'
+                        ? 'Hapus Data Nilai Siswa?'
+                        : 'Hapus Semua Nilai Ditampilkan?'}
+                  </h3>
+                  <p className="text-xs text-slate-500">Tindakan ini tidak dapat dibatalkan.</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={deletingItem}
+                onClick={() => setDeleteTarget(null)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 cursor-pointer"
+                aria-label="Tutup konfirmasi hapus"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="text-sm text-slate-700 leading-relaxed space-y-2">
+              {deleteTarget.kind === 'exam' && (
+                <>
+                  <p>
+                    Anda akan menghapus sesi ujian{' '}
+                    <span className="font-semibold text-slate-900">
+                      {deleteTarget.exam.title}
+                    </span>{' '}
+                    (Kode:{' '}
+                    <span className="font-mono font-semibold">{deleteTarget.exam.accessCode}</span>)
+                    beserta seluruh soal di dalam bank soalnya.
+                  </p>
+                  <p className="text-xs text-slate-500">
+                    Nilai siswa yang sudah tersimpan di Database Nilai tetap ada kecuali Anda menghapusnya terpisah di tab Koreksi &amp; Nilai.
+                  </p>
+                </>
+              )}
+
+              {deleteTarget.kind === 'submission' && (
+                <>
+                  <p>
+                    Anda akan menghapus hasil ujian &amp; nilai milik{' '}
+                    <span className="font-semibold text-slate-900">
+                      {deleteTarget.submission.studentName}
+                    </span>{' '}
+                    ({deleteTarget.submission.studentNisn}) pada ujian{' '}
+                    <span className="font-semibold text-slate-900">
+                      {deleteTarget.submission.examTitle}
+                    </span>
+                    .
+                  </p>
+                  <p className="text-xs text-slate-500">
+                    Sesi ujian aktif siswa tersebut juga akan direset sehingga siswa dapat mengerjakan ulang jika diperlukan.
+                  </p>
+                </>
+              )}
+
+              {deleteTarget.kind === 'all_submissions' && (
+                <>
+                  <p>
+                    Anda akan menghapus{' '}
+                    <span className="font-semibold text-red-700">
+                      {deleteTarget.items.length} data nilai
+                    </span>{' '}
+                    untuk <span className="font-semibold">{deleteTarget.label}</span> beserta sesi ujian siswa terkait.
+                  </p>
+                  <p className="text-xs text-slate-500">
+                    Pastikan Anda sudah mengunduh rekap PDF bila masih memerlukan arsip nilai.
+                  </p>
+                </>
+              )}
+            </div>
+
+            <div className="flex items-center justify-end gap-3 pt-3 border-t border-slate-200">
+              <button
+                type="button"
+                disabled={deletingItem}
+                onClick={() => setDeleteTarget(null)}
+                className="px-4 py-2 rounded-xl border border-slate-300 text-sm font-medium text-slate-700 hover:bg-slate-50 cursor-pointer disabled:opacity-60"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                disabled={deletingItem}
+                onClick={() => void handleConfirmDelete()}
+                className="px-5 py-2 rounded-xl bg-red-600 text-white text-sm font-semibold hover:bg-red-700 cursor-pointer disabled:opacity-60"
+              >
+                {deletingItem ? 'Menghapus...' : 'Ya, Hapus Permanen'}
               </button>
             </div>
           </div>
