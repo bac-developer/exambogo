@@ -11,12 +11,14 @@ import {
   FileDown,
   Flag,
   Lock,
+  Printer,
   RefreshCw,
   Send,
   ShieldAlert,
   ShieldCheck,
   Sparkles,
   UserCheck,
+  XCircle,
 } from 'lucide-react';
 import {
   collection,
@@ -51,6 +53,8 @@ import {
   GeneratedPdfResult,
   isSafeImageUrl,
   preloadCrestImage,
+  QuestionReviewItem,
+  resolveQuestionReviewItems,
 } from '@/lib/examUtils';
 import { PdfPreviewModal } from './PdfPreviewModal';
 import mascotImg from '@/src/assets/images/mascot_bogo_owl_1796906658120.jpg';
@@ -164,6 +168,8 @@ export function StudentExamPortal({
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
 
   const [submission, setSubmission] = useState<SubmissionRecord | null>(null);
+  const [reviewItems, setReviewItems] = useState<QuestionReviewItem[]>([]);
+  const [downloadingPdf, setDownloadingPdf] = useState(false);
   const [pdfPreview, setPdfPreview] = useState<GeneratedPdfResult | null>(null);
   const [pdfError, setPdfError] = useState<string | null>(null);
 
@@ -180,6 +186,27 @@ export function StudentExamPortal({
   useEffect(() => {
     preloadCrestImage(BOGOTA_LOGO_SRC);
   }, []);
+
+  useEffect(() => {
+    if (
+      stage !== 'result' ||
+      !submission ||
+      submission.gradingStatus === 'needs_essay_review' ||
+      !exam ||
+      questions.length === 0
+    ) {
+      return;
+    }
+    let cancelled = false;
+    void resolveQuestionReviewItems(exam.id, questions, submission).then((items) => {
+      if (!cancelled) {
+        setReviewItems(items);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [stage, submission, exam, questions]);
 
   useEffect(() => {
     stageRef.current = stage;
@@ -541,13 +568,19 @@ export function StudentExamPortal({
     if (!sessionId || refreshingGrade) return;
     setRefreshingGrade(true);
     setStatusMessage(null);
+    setPdfError(null);
     try {
       const subSnap = await getDoc(doc(db, 'submissions', sessionId));
       if (subSnap.exists()) {
         const latest = subSnap.data() as SubmissionRecord;
         setSubmission(latest);
+        persistSessionToLocalStorage({ submission: latest });
         if (latest.gradingStatus === 'needs_essay_review') {
-          setStatusMessage('Nilai essay masih menunggu koreksi guru.');
+          setStatusMessage('Nilai essay masih menunggu koreksi semua soal oleh guru.');
+        } else {
+          setStatusMessage(
+            'Semua soal essay telah selesai dikoreksi guru. PDF hasil nilai beserta soal dan jawaban Benar/Salah siap diunduh.'
+          );
         }
       }
     } catch {
@@ -571,7 +604,11 @@ export function StudentExamPortal({
       return;
     }
 
-    // Check matching active session already in localStorage (0 Firestore reads)
+    setReviewItems([]);
+    setStatusMessage(null);
+    setPdfError(null);
+
+    // Check matching active session already in localStorage
     const cachedActive = readLocalJson<CachedActiveSession>(ACTIVE_SESSION_STORAGE_KEY);
     if (
       cachedActive &&
@@ -579,6 +616,21 @@ export function StudentExamPortal({
       cachedActive.exam?.accessCode === cleanCode &&
       (cachedActive.stage === 'result' || cachedActive.questions?.length > 0)
     ) {
+      let resolvedSub = cachedActive.submission || null;
+      if (
+        cachedActive.stage === 'result' &&
+        cachedActive.sessionId &&
+        resolvedSub?.gradingStatus === 'needs_essay_review'
+      ) {
+        try {
+          const latestSnap = await getDoc(doc(db, 'submissions', cachedActive.sessionId));
+          if (latestSnap.exists()) {
+            resolvedSub = latestSnap.data() as SubmissionRecord;
+          }
+        } catch {
+          // Keep cached submission on offline error
+        }
+      }
       setStudent(cachedActive.student);
       setExam(cachedActive.exam);
       setQuestions(cachedActive.questions || []);
@@ -590,7 +642,7 @@ export function StudentExamPortal({
       setRemainingSeconds(cachedActive.remainingSeconds || 0);
       setWarningsCount(cachedActive.warningsCount || 0);
       setViolationEvents(cachedActive.violationEvents || []);
-      setSubmission(cachedActive.submission || null);
+      setSubmission(resolvedSub);
       setStage(cachedActive.stage);
       return;
     }
@@ -617,15 +669,17 @@ export function StudentExamPortal({
           return;
         }
         const codeData = codeSnap.data() as { examId: string; status: string };
-        if (codeData.status !== 'active') {
-          setLoginError('Sesi ujian ini belum dibuka atau sudah ditutup oleh guru.');
+        if (codeData.status !== 'active' && codeData.status !== 'closed') {
+          setLoginError('Sesi ujian ini belum dibuka oleh guru.');
           return;
         }
         targetExamId = codeData.examId;
-        writeLocalJson(getCodeMapCacheKey(cleanCode), {
-          examId: targetExamId,
-          status: codeData.status,
-        });
+        if (codeData.status === 'active') {
+          writeLocalJson(getCodeMapCacheKey(cleanCode), {
+            examId: targetExamId,
+            status: codeData.status,
+          });
+        }
       }
 
       // 1-Read exam + questions from localStorage cache OR single Firestore doc `exams/{examId}`
@@ -634,7 +688,7 @@ export function StudentExamPortal({
       const cachedExam = readLocalJson<CachedExamPayload>(getExamCacheKey(targetExamId));
       if (
         cachedExam &&
-        cachedExam.exam?.status === 'active' &&
+        (cachedExam.exam?.status === 'active' || cachedExam.exam?.status === 'closed') &&
         Array.isArray(cachedExam.questions) &&
         cachedExam.questions.length > 0
       ) {
@@ -648,7 +702,7 @@ export function StudentExamPortal({
           return;
         }
         examData = examSnap.data() as ExamRecord;
-        if (examData.status !== 'active') {
+        if (examData.status !== 'active' && examData.status !== 'closed') {
           setLoginError('Ujian sedang tidak aktif.');
           return;
         }
@@ -680,15 +734,15 @@ export function StudentExamPortal({
       }
 
       const detSessionId = `${examData.id}__${studentData.nisn}`;
-      setStudent(studentData);
-      setExam(examData);
-      setQuestions(loadedQuestions);
-      setSessionId(detSessionId);
 
-      // Check if already submitted
+      // Check if already submitted (students can always view & download results even if exam is closed)
       const subSnap = await getDoc(doc(db, 'submissions', detSessionId));
       if (subSnap.exists()) {
         const existingSub = subSnap.data() as SubmissionRecord;
+        setStudent(studentData);
+        setExam(examData);
+        setQuestions(loadedQuestions);
+        setSessionId(detSessionId);
         setSubmission(existingSub);
         setStage('result');
         persistSessionToLocalStorage({
@@ -701,6 +755,16 @@ export function StudentExamPortal({
         });
         return;
       }
+
+      if (examData.status !== 'active') {
+        setLoginError('Sesi ujian ini belum dibuka atau sudah ditutup oleh guru.');
+        return;
+      }
+
+      setStudent(studentData);
+      setExam(examData);
+      setQuestions(loadedQuestions);
+      setSessionId(detSessionId);
 
       // Check existing proctor session
       const existingSessionSnap = await getDoc(doc(db, 'exam_sessions', detSessionId));
@@ -787,15 +851,65 @@ export function StudentExamPortal({
     }
   };
 
-  const handleDownloadStudentPdf = () => {
-    if (!submission || !exam) return;
+  const handleDownloadStudentPdf = async () => {
+    if (!submission || !exam || downloadingPdf) return;
+    if (submission.gradingStatus === 'needs_essay_review') {
+      setPdfError(
+        'Lembar hasil nilai PDF baru dapat diunduh setelah semua soal essay selesai dikoreksi oleh Bapak/Ibu Guru.'
+      );
+      return;
+    }
+
+    setDownloadingPdf(true);
     setPdfError(null);
     try {
-      const result = downloadStudentReportPdf(submission, exam.passingGrade, BOGOTA_LOGO_SRC);
+      await preloadCrestImage(BOGOTA_LOGO_SRC);
+      let activeQuestions = questions;
+      if (activeQuestions.length === 0) {
+        if (Array.isArray(exam.questions) && exam.questions.length > 0) {
+          activeQuestions = sortQuestions(exam.questions);
+        } else {
+          const examSnap = await getDoc(doc(db, 'exams', exam.id));
+          if (examSnap.exists()) {
+            const freshExam = examSnap.data() as ExamRecord;
+            if (Array.isArray(freshExam.questions) && freshExam.questions.length > 0) {
+              activeQuestions = sortQuestions(freshExam.questions);
+            }
+          }
+          if (activeQuestions.length === 0) {
+            const qSnap = await getDocs(
+              query(
+                collection(db, 'exams', exam.id, 'questions'),
+                orderBy('order', 'asc'),
+                limit(100)
+              )
+            );
+            activeQuestions = sortQuestions(qSnap.docs.map((d) => d.data() as QuestionRecord));
+          }
+        }
+        if (activeQuestions.length > 0) {
+          setQuestions(activeQuestions);
+        }
+      }
+      const items =
+        reviewItems.length > 0
+          ? reviewItems
+          : await resolveQuestionReviewItems(exam.id, activeQuestions, submission);
+      if (reviewItems.length === 0 && items.length > 0) {
+        setReviewItems(items);
+      }
+      const result = downloadStudentReportPdf(
+        submission,
+        exam.passingGrade,
+        BOGOTA_LOGO_SRC,
+        items
+      );
       setPdfPreview(result);
     } catch (error) {
       console.error('Gagal membuat PDF siswa:', error);
       setPdfError('Gagal membuat dokumen PDF rapor siswa. Silakan coba lagi.');
+    } finally {
+      setDownloadingPdf(false);
     }
   };
 
@@ -973,9 +1087,13 @@ export function StudentExamPortal({
   }
 
   if (stage === 'result' && submission && exam) {
+    const isWaitingEssay = submission.gradingStatus === 'needs_essay_review';
     const passed = submission.finalScore >= exam.passingGrade;
+    const mcItems = reviewItems.filter((item) => item.type === 'mc');
+    const mcCorrectCount = mcItems.filter((item) => item.status === 'correct').length;
+
     return (
-      <section className="max-w-3xl mx-auto px-6 py-10 space-y-6">
+      <section className="max-w-4xl mx-auto px-6 py-10 space-y-6">
         <div className="bg-white border border-slate-200 rounded-2xl p-8 space-y-6">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-6 border-b border-slate-200">
             <div className="flex items-center gap-4">
@@ -992,7 +1110,7 @@ export function StudentExamPortal({
               </div>
               <div>
                 <p className="text-xs font-medium text-slate-500">
-                  {SCHOOL_NAME} · Laporan Nilai Instan
+                  {SCHOOL_NAME} · Lembar Hasil Ujian
                 </p>
                 <h1 className="text-2xl font-bold text-slate-900">{submission.studentName}</h1>
                 <p className="text-xs text-slate-500 font-mono tabular-nums mt-0.5">
@@ -1002,12 +1120,14 @@ export function StudentExamPortal({
             </div>
 
             <div className="text-left sm:text-right">
-              <p className="text-xs text-slate-500">Nilai Sementara / Akhir</p>
+              <p className="text-xs text-slate-500">
+                {isWaitingEssay ? 'Nilai Sementara' : 'Nilai Akhir'}
+              </p>
               <p className="text-4xl font-bold font-mono tabular-nums text-blue-700">
                 {submission.finalScore}
               </p>
               <div className="inline-flex items-center gap-1.5 text-xs font-medium mt-1">
-                {submission.gradingStatus === 'needs_essay_review' ? (
+                {isWaitingEssay ? (
                   <span className="inline-flex items-center gap-1 text-amber-700">
                     <Clock className="w-3.5 h-3.5" />
                     Menunggu Koreksi Essay Guru
@@ -1033,7 +1153,11 @@ export function StudentExamPortal({
               <p className="text-xl font-bold font-mono tabular-nums text-slate-900 mt-1">
                 {submission.mcScore} / {submission.mcMaxScore}
               </p>
-              <p className="text-xs text-slate-500 mt-0.5">Dinilai otomatis</p>
+              <p className="text-xs text-slate-500 mt-0.5">
+                {mcItems.length > 0
+                  ? `${mcCorrectCount} benar · ${mcItems.length - mcCorrectCount} salah`
+                  : 'Dinilai otomatis'}
+              </p>
             </div>
             <div className="p-4 rounded-xl bg-slate-50 border border-slate-200">
               <p className="text-xs text-slate-500">Soal Essay</p>
@@ -1043,8 +1167,8 @@ export function StudentExamPortal({
                   : 'Tidak ada'}
               </p>
               <p className="text-xs text-slate-500 mt-0.5">
-                {submission.gradingStatus === 'needs_essay_review'
-                  ? 'Periksa setelah guru selesai mengoreksi'
+                {isWaitingEssay
+                  ? 'Menunggu semua essay dikoreksi guru'
                   : 'Penilaian essay selesai'}
               </p>
             </div>
@@ -1059,8 +1183,37 @@ export function StudentExamPortal({
             </div>
           </div>
 
+          {isWaitingEssay ? (
+            <div className="p-4 rounded-xl bg-amber-50 border border-amber-200 flex items-start gap-3">
+              <Lock className="w-5 h-5 text-amber-700 shrink-0 mt-0.5" />
+              <div className="space-y-1 text-xs text-amber-900">
+                <p className="font-semibold text-sm">
+                  Download PDF Hasil Ujian Terkunci Hingga Essay Dikoreksi
+                </p>
+                <p className="leading-relaxed">
+                  Ujian ini memiliki soal essay yang sedang diperiksa oleh Bapak/Ibu Guru. Setelah semua soal essay selesai dikoreksi, tekan tombol{' '}
+                  <span className="font-semibold">Perbarui Status Koreksi Essay</span> di bawah untuk membuka unduhan PDF siap cetak berisi nilai akhir, soal, serta hasil jawaban benar dan salah.
+                </p>
+              </div>
+            </div>
+          ) : (
+            <div className="p-4 rounded-xl bg-emerald-50 border border-emerald-200 flex items-start gap-3">
+              <CheckCircle2 className="w-5 h-5 text-emerald-700 shrink-0 mt-0.5" />
+              <div className="space-y-1 text-xs text-emerald-900">
+                <p className="font-semibold text-sm">
+                  Lembar Nilai &amp; Pembahasan Siap Diunduh (PDF Siap Cetak A4)
+                </p>
+                <p className="leading-relaxed">
+                  Seluruh penilaian telah selesai. Anda dapat langsung mengunduh atau mencetak lembar hasil ujian lengkap dengan daftar soal, jawaban Anda, kunci jawaban, dan status Benar/Salah.
+                </p>
+              </div>
+            </div>
+          )}
+
           {statusMessage && (
-            <p className="text-xs font-medium text-amber-700">{statusMessage}</p>
+            <p className="text-xs font-medium text-blue-700 bg-blue-50 border border-blue-200 rounded-xl px-4 py-2.5">
+              {statusMessage}
+            </p>
           )}
 
           {pdfError && (
@@ -1078,6 +1231,7 @@ export function StudentExamPortal({
                 setStudent(null);
                 setExam(null);
                 setSubmission(null);
+                setReviewItems([]);
                 setQuestions([]);
                 setMcAnswers({});
                 setEssayAnswers({});
@@ -1086,6 +1240,7 @@ export function StudentExamPortal({
                 setCodeInput('');
                 setPdfPreview(null);
                 setStatusMessage(null);
+                setPdfError(null);
               }}
               className="w-full sm:w-auto px-5 py-2.5 rounded-xl border border-slate-300 text-sm font-medium text-slate-700 hover:bg-slate-50 transition-colors cursor-pointer"
             >
@@ -1093,29 +1248,139 @@ export function StudentExamPortal({
             </button>
 
             <div className="w-full sm:w-auto flex flex-wrap items-center gap-2.5">
-              {submission.gradingStatus === 'needs_essay_review' && (
+              {isWaitingEssay && (
                 <button
                   type="button"
                   disabled={refreshingGrade}
                   onClick={() => void handleRefreshGrade()}
-                  className="flex-1 sm:flex-none inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl border border-slate-300 bg-white text-slate-700 text-sm font-medium hover:bg-slate-50 cursor-pointer disabled:opacity-60"
+                  className="flex-1 sm:flex-none inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl border border-amber-300 bg-amber-50 text-amber-800 text-sm font-semibold hover:bg-amber-100 cursor-pointer disabled:opacity-60"
                 >
                   <RefreshCw className={`w-4 h-4 ${refreshingGrade ? 'animate-spin' : ''}`} />
-                  Perbarui Nilai Essay
+                  Perbarui Status Koreksi Essay
                 </button>
               )}
 
               <button
                 type="button"
-                onClick={handleDownloadStudentPdf}
-                className="flex-1 sm:flex-none inline-flex items-center justify-center gap-2 px-6 py-2.5 rounded-xl bg-blue-700 text-white text-sm font-semibold hover:bg-blue-800 transition-colors cursor-pointer"
+                disabled={isWaitingEssay || downloadingPdf}
+                onClick={() => void handleDownloadStudentPdf()}
+                className={`flex-1 sm:flex-none inline-flex items-center justify-center gap-2 px-6 py-2.5 rounded-xl text-sm font-semibold transition-colors ${
+                  isWaitingEssay
+                    ? 'bg-slate-200 text-slate-500 cursor-not-allowed'
+                    : 'bg-blue-700 text-white hover:bg-blue-800 cursor-pointer disabled:opacity-60'
+                }`}
               >
-                <FileDown className="w-4 h-4" />
-                Unduh Laporan PDF
+                {isWaitingEssay ? (
+                  <>
+                    <Lock className="w-4 h-4" />
+                    PDF Menunggu Koreksi Essay
+                  </>
+                ) : (
+                  <>
+                    <Printer className="w-4 h-4" />
+                    <FileDown className="w-4 h-4" />
+                    {downloadingPdf ? 'Menyiapkan PDF...' : 'Unduh / Cetak PDF Nilai + Soal'}
+                  </>
+                )}
               </button>
             </div>
           </div>
         </div>
+
+        {!isWaitingEssay && reviewItems.length > 0 && (
+          <div className="bg-white border border-slate-200 rounded-2xl p-6 sm:p-8 space-y-5">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-4 border-b border-slate-200">
+              <div>
+                <h2 className="text-lg font-bold text-slate-900">
+                  Rincian Soal &amp; Hasil Jawaban (Benar / Salah)
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Tinjauan per nomor soal yang sama dengan isi file PDF hasil ujian siap cetak.
+                </p>
+              </div>
+              <span className="text-xs font-mono font-semibold text-slate-600">
+                Total {reviewItems.length} Soal
+              </span>
+            </div>
+
+            <div className="space-y-4">
+              {reviewItems.map((item) => {
+                const isCorrect = item.status === 'correct';
+                const isPartial = item.status === 'partial';
+                const badgeStyle = isCorrect
+                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                  : isPartial
+                    ? 'bg-amber-50 text-amber-700 border-amber-200'
+                    : 'bg-red-50 text-red-700 border-red-200';
+
+                return (
+                  <div
+                    key={item.questionId}
+                    className="p-4 sm:p-5 rounded-xl border border-slate-200 bg-slate-50/50 space-y-3"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <span className="inline-flex items-center justify-center w-7 h-7 rounded-lg bg-blue-700 text-white text-xs font-bold font-mono">
+                          {item.order}
+                        </span>
+                        <span className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+                          {item.type === 'mc' ? 'Pilihan Ganda' : 'Essay'}
+                        </span>
+                      </div>
+
+                      <div className="flex items-center gap-2">
+                        <span className="text-xs font-mono font-semibold text-slate-700">
+                          Skor: {item.earnedPoints} / {item.maxPoints}
+                        </span>
+                        <span
+                          className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-xs font-semibold ${badgeStyle}`}
+                        >
+                          {isCorrect ? (
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                          ) : isPartial ? (
+                            <AlertTriangle className="w-3.5 h-3.5" />
+                          ) : (
+                            <XCircle className="w-3.5 h-3.5" />
+                          )}
+                          {item.statusLabel}
+                        </span>
+                      </div>
+                    </div>
+
+                    <p className="text-sm text-slate-900 font-medium whitespace-pre-wrap leading-relaxed">
+                      {item.prompt}
+                    </p>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                      <div className="p-3 rounded-lg bg-white border border-slate-200 space-y-1">
+                        <p className="font-semibold text-slate-500">Jawaban Anda</p>
+                        <p
+                          className={`font-medium whitespace-pre-wrap ${
+                            isCorrect
+                              ? 'text-emerald-700'
+                              : isPartial
+                                ? 'text-amber-700'
+                                : 'text-red-700'
+                          }`}
+                        >
+                          {item.studentAnswerText}
+                        </p>
+                      </div>
+                      <div className="p-3 rounded-lg bg-white border border-slate-200 space-y-1">
+                        <p className="font-semibold text-slate-500">
+                          {item.type === 'mc' ? 'Kunci Jawaban Benar' : 'Pedoman / Penilaian'}
+                        </p>
+                        <p className="font-medium text-slate-800 whitespace-pre-wrap">
+                          {item.correctAnswerText}
+                        </p>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
 
         <PdfPreviewModal pdf={pdfPreview} onClose={() => setPdfPreview(null)} />
       </section>

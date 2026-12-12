@@ -76,6 +76,7 @@ import {
   hashMcAnswer,
   isSafeImageUrl,
   preloadCrestImage,
+  resolveQuestionReviewItems,
 } from '@/lib/examUtils';
 import { seedSampleSchoolData } from '@/lib/seedData';
 import {
@@ -985,8 +986,10 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
     setSavingGrade(true);
     try {
       let essayTotal = 0;
+      const normalizedEssayScores: Record<string, number> = { ...(gradingSubmission.essayScores || {}) };
       for (const q of gradingQuestions) {
         const val = Math.min(q.points, Math.max(0, Number(essayScoreDraft[q.id]) || 0));
+        normalizedEssayScores[q.id] = val;
         essayTotal += val;
       }
       const nextFinal = computeFinalScore(
@@ -997,7 +1000,7 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
       );
 
       await updateDoc(doc(db, 'submissions', gradingSubmission.submissionId), {
-        essayScores: essayScoreDraft,
+        essayScores: normalizedEssayScores,
         essayScore: essayTotal,
         finalScore: nextFinal,
         gradingStatus: 'completed',
@@ -1166,10 +1169,29 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
     }
   };
 
-  const handleDownloadSingleStudentPdf = (sub: SubmissionRecord, kkm: number) => {
+  const handleDownloadSingleStudentPdf = async (sub: SubmissionRecord, kkm: number) => {
     setPdfError(null);
     try {
-      const result = downloadStudentReportPdf(sub, kkm, BOGOTA_LOGO_SRC);
+      await preloadCrestImage(BOGOTA_LOGO_SRC);
+      const targetExam = exams.find((ex) => ex.id === sub.examId);
+      let questionList: QuestionRecord[] =
+        targetExam && Array.isArray(targetExam.questions) && targetExam.questions.length > 0
+          ? sortQuestions(targetExam.questions)
+          : [];
+
+      if (questionList.length === 0) {
+        const qSnap = await getDocs(
+          query(
+            collection(db, 'exams', sub.examId, 'questions'),
+            orderBy('order', 'asc'),
+            limit(100)
+          )
+        );
+        questionList = sortQuestions(qSnap.docs.map((d) => d.data() as QuestionRecord));
+      }
+
+      const reviewItems = await resolveQuestionReviewItems(sub.examId, questionList, sub);
+      const result = downloadStudentReportPdf(sub, kkm, BOGOTA_LOGO_SRC, reviewItems);
       setPdfPreview(result);
     } catch (error) {
       console.error('Gagal mengunduh PDF siswa:', error);
@@ -2743,7 +2765,7 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
                           )}
                           <button
                             type="button"
-                            onClick={() => handleDownloadSingleStudentPdf(sub, kkm)}
+                            onClick={() => void handleDownloadSingleStudentPdf(sub, kkm)}
                             className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-slate-300 text-slate-700 text-xs font-medium hover:bg-slate-50 cursor-pointer"
                           >
                             <FileDown className="w-3.5 h-3.5" />

@@ -3,10 +3,26 @@ import autoTable from 'jspdf-autotable';
 import {
   ExamRecord,
   MCOption,
+  OPTION_LETTERS,
   QuestionRecord,
   SCHOOL_NAME,
   SubmissionRecord,
 } from './types';
+
+export interface QuestionReviewItem {
+  order: number;
+  questionId: string;
+  type: 'mc' | 'essay';
+  prompt: string;
+  options: string[];
+  studentAnswerText: string;
+  correctAnswerText: string;
+  status: 'correct' | 'partial' | 'wrong' | 'unanswered' | 'pending';
+  statusLabel: string;
+  earnedPoints: number;
+  maxPoints: number;
+  rubric?: string;
+}
 
 export interface GeneratedPdfResult {
   fileName: string;
@@ -214,10 +230,109 @@ export async function evaluateSubmissionScores(
   return { mcScore, mcMaxScore, essayMaxScore, finalScore, hasEssay };
 }
 
+export async function resolveQuestionReviewItems(
+  examId: string,
+  questions: QuestionRecord[],
+  submission: SubmissionRecord
+): Promise<QuestionReviewItem[]> {
+  const sorted = questions.slice().sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+  const items: QuestionReviewItem[] = [];
+
+  for (let i = 0; i < sorted.length; i += 1) {
+    const q = sorted[i];
+    const order = i + 1;
+
+    if (q.type === 'mc') {
+      let correctOption: MCOption | '' = '';
+      if (q.answerHash) {
+        for (const opt of OPTION_LETTERS) {
+          const hash = await hashMcAnswer(examId, q.id, opt);
+          if (hash === q.answerHash) {
+            correctOption = opt;
+            break;
+          }
+        }
+      }
+
+      const studentOpt = (submission.mcAnswers?.[q.id] || '') as MCOption | '';
+      const studentOptIdx = studentOpt ? OPTION_LETTERS.indexOf(studentOpt) : -1;
+      const correctOptIdx = correctOption ? OPTION_LETTERS.indexOf(correctOption) : -1;
+
+      const studentAnswerText =
+        studentOpt && studentOptIdx >= 0
+          ? `${studentOpt}. ${q.options?.[studentOptIdx] || ''}`.trim()
+          : 'Tidak dijawab';
+
+      const correctAnswerText =
+        correctOption && correctOptIdx >= 0
+          ? `${correctOption}. ${q.options?.[correctOptIdx] || ''}`.trim()
+          : '-';
+
+      const isCorrect = Boolean(studentOpt && correctOption && studentOpt === correctOption);
+      const status: QuestionReviewItem['status'] = !studentOpt
+        ? 'unanswered'
+        : isCorrect
+          ? 'correct'
+          : 'wrong';
+
+      items.push({
+        order,
+        questionId: q.id,
+        type: 'mc',
+        prompt: q.prompt,
+        options: Array.isArray(q.options) ? q.options : [],
+        studentAnswerText,
+        correctAnswerText,
+        status,
+        statusLabel: !studentOpt ? 'Tidak Dijawab (Salah)' : isCorrect ? 'Benar' : 'Salah',
+        earnedPoints: isCorrect ? q.points : 0,
+        maxPoints: q.points,
+      });
+    } else {
+      const rawEssay = (submission.essayAnswers?.[q.id] || '').trim();
+      const essayScore = Math.min(q.points, Math.max(0, Number(submission.essayScores?.[q.id] ?? 0)));
+      const isPending = submission.gradingStatus === 'needs_essay_review';
+
+      let status: QuestionReviewItem['status'] = 'pending';
+      let statusLabel = 'Menunggu Koreksi';
+      if (!isPending) {
+        if (essayScore >= q.points) {
+          status = 'correct';
+          statusLabel = 'Benar';
+        } else if (essayScore > 0) {
+          status = 'partial';
+          statusLabel = 'Sebagian Benar';
+        } else {
+          status = 'wrong';
+          statusLabel = 'Salah';
+        }
+      }
+
+      items.push({
+        order,
+        questionId: q.id,
+        type: 'essay',
+        prompt: q.prompt,
+        options: [],
+        studentAnswerText: rawEssay || '(Tidak diisi)',
+        correctAnswerText: q.rubric ? `Pedoman: ${q.rubric}` : `Penilaian Guru (Maks ${q.points} poin)`,
+        status,
+        statusLabel,
+        earnedPoints: isPending ? 0 : essayScore,
+        maxPoints: q.points,
+        rubric: q.rubric,
+      });
+    }
+  }
+
+  return items;
+}
+
 export function downloadStudentReportPdf(
   submission: SubmissionRecord,
   passingGrade = 70,
-  crestSrc: string = BOGOTA_LOGO_SRC
+  crestSrc: string = BOGOTA_LOGO_SRC,
+  reviewItems: QuestionReviewItem[] = []
 ): GeneratedPdfResult {
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
   const crestDataUrl = getCachedCrestDataUrl(crestSrc);
@@ -233,13 +348,13 @@ export function downloadStudentReportPdf(
 
   doc.setTextColor(255, 255, 255);
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(16);
-  doc.text('EXAMBOGO - LAPORAN HASIL UJIAN', textX, 14);
+  doc.setFontSize(14.5);
+  doc.text('LEMBAR HASIL UJIAN & PEMBAHASAN', textX, 14);
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(10.5);
   doc.text(`${SCHOOL_NAME} | Yogyakarta`, textX, 21);
   doc.setFontSize(9);
-  doc.text('Dokumen Resmi Laporan Nilai & Catatan Pengawas Otomatis', textX, 27);
+  doc.text('Dokumen Resmi Laporan Nilai, Soal & Hasil Jawaban (Siap Cetak)', textX, 27);
 
   const passed = submission.finalScore >= passingGrade;
   const gradingLabel =
@@ -250,10 +365,10 @@ export function downloadStudentReportPdf(
         : `Perlu Pendampingan (KKM ${passingGrade})`;
 
   autoTable(doc, {
-    startY: 42,
+    startY: 40,
     theme: 'grid',
     headStyles: { fillColor: [241, 245, 249], textColor: [15, 23, 42], fontStyle: 'bold' },
-    styles: { fontSize: 9.5, cellPadding: 3 },
+    styles: { fontSize: 9, cellPadding: 2.8 },
     body: [
       ['Nama Lengkap Siswa', toSafePdfText(submission.studentName), 'NISN', toSafePdfText(submission.studentNisn)],
       ['Kelas', toSafePdfText(submission.studentKelas), 'Mata Pelajaran', toSafePdfText(submission.subject)],
@@ -262,17 +377,24 @@ export function downloadStudentReportPdf(
     ],
   });
 
-  const afterInfoY = (doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY ?? 90;
+  const afterInfoY = (doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY ?? 85;
+
+  const mcItems = reviewItems.filter((item) => item.type === 'mc');
+  const mcCorrectCount = mcItems.filter((item) => item.status === 'correct').length;
+  const mcSummaryNote =
+    mcItems.length > 0
+      ? `${mcCorrectCount} Benar, ${mcItems.length - mcCorrectCount} Salah dari ${mcItems.length} soal PG`
+      : 'Dinilai langsung oleh sistem';
 
   autoTable(doc, {
-    startY: afterInfoY + 8,
+    startY: afterInfoY + 6,
     head: [['Komponen Penilaian', 'Skor Diperoleh', 'Skor Maksimal', 'Keterangan']],
     body: [
       [
         'Pilihan Ganda (Otomatis)',
         String(submission.mcScore ?? 0),
         String(submission.mcMaxScore ?? 0),
-        'Dinilai langsung oleh sistem',
+        mcSummaryNote,
       ],
       [
         'Uraian / Essay',
@@ -282,7 +404,7 @@ export function downloadStudentReportPdf(
           ? 'Tidak ada soal essay'
           : submission.gradingStatus === 'needs_essay_review'
             ? 'Belum dinilai guru'
-            : 'Sudah dikoreksi guru',
+            : 'Semua soal essay sudah dikoreksi guru',
       ],
       [
         'Nilai Akhir (Skala 100)',
@@ -292,45 +414,133 @@ export function downloadStudentReportPdf(
       ],
     ],
     headStyles: { fillColor: [30, 64, 175], textColor: [255, 255, 255] },
-    styles: { fontSize: 9.5, cellPadding: 3.5 },
+    styles: { fontSize: 9, cellPadding: 3 },
   });
 
-  const afterScoreY = (doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY ?? 150;
+  let cursorY = ((doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY ?? 140) + 8;
 
-  doc.setTextColor(15, 23, 42);
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(11);
-  doc.text('Catatan Pengawas Otomatis', 14, afterScoreY + 10);
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(9.5);
+  if (reviewItems.length > 0) {
+    doc.setTextColor(15, 23, 42);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(11);
+    doc.text('Rincian Soal & Hasil Jawaban Siswa (Benar / Salah)', 14, cursorY);
 
-  const violations = Array.isArray(submission.violationEvents) ? submission.violationEvents : [];
-  if (violations.length === 0) {
-    doc.text('Tidak ditemukan pelanggaran perpindahan tab atau jendela selama ujian berlangsung.', 14, afterScoreY + 17);
-  } else {
-    const eventsBody = violations.map((ev, idx) => [String(idx + 1), toSafePdfText(ev)]);
-    autoTable(doc, {
-      startY: afterScoreY + 14,
-      head: [['No', 'Catatan Kejadian']],
-      body: eventsBody,
-      headStyles: { fillColor: [217, 119, 6], textColor: [255, 255, 255] },
-      styles: { fontSize: 9, cellPadding: 2.5 },
+    const reviewBody = reviewItems.map((item) => {
+      const optionsBlock =
+        item.type === 'mc' && item.options.length > 0
+          ? '\n' +
+            item.options
+              .map((opt, idx) => `${OPTION_LETTERS[idx] || idx + 1}. ${toSafePdfText(opt)}`)
+              .join('\n')
+          : '';
+      const questionCell = `[${item.type === 'mc' ? 'PG' : 'Essay'}] ${toSafePdfText(item.prompt)}${optionsBlock}`;
+      const resultCell = `${toSafePdfText(item.statusLabel)}\n(${item.earnedPoints}/${item.maxPoints} poin)`;
+      return [
+        String(item.order),
+        questionCell,
+        toSafePdfText(item.studentAnswerText),
+        toSafePdfText(item.correctAnswerText),
+        resultCell,
+      ];
     });
+
+    autoTable(doc, {
+      startY: cursorY + 4,
+      showHead: 'everyPage',
+      rowPageBreak: 'avoid',
+      head: [['No', 'Soal & Pilihan', 'Jawaban Siswa', 'Kunci / Pedoman', 'Hasil & Skor']],
+      body: reviewBody,
+      headStyles: { fillColor: [15, 41, 66], textColor: [255, 255, 255], fontSize: 8.5 },
+      styles: { fontSize: 8.2, cellPadding: 2.6, valign: 'top', overflow: 'linebreak' },
+      columnStyles: {
+        0: { cellWidth: 10, halign: 'center', fontStyle: 'bold' },
+        1: { cellWidth: 66 },
+        2: { cellWidth: 40 },
+        3: { cellWidth: 40 },
+        4: { cellWidth: 26, halign: 'center', fontStyle: 'bold' },
+      },
+      didParseCell: (data) => {
+        if (data.section === 'body' && data.column.index === 4) {
+          const item = reviewItems[data.row.index];
+          if (!item) return;
+          if (item.status === 'correct') {
+            data.cell.styles.textColor = [4, 120, 87];
+            data.cell.styles.fillColor = [236, 253, 245];
+          } else if (item.status === 'partial' || item.status === 'pending') {
+            data.cell.styles.textColor = [180, 83, 9];
+            data.cell.styles.fillColor = [255, 251, 235];
+          } else {
+            data.cell.styles.textColor = [185, 28, 28];
+            data.cell.styles.fillColor = [254, 242, 242];
+          }
+        }
+      },
+    });
+
+    cursorY = ((doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY ?? cursorY + 20) + 8;
   }
 
   const pageHeight = doc.internal.pageSize.getHeight();
-  doc.setFontSize(8.5);
-  doc.setTextColor(100, 116, 139);
-  doc.text(
-    toSafePdfText(
-      `Dicetak otomatis oleh Exambogo | ${SCHOOL_NAME} | ${new Date().toLocaleDateString('id-ID', { dateStyle: 'long' })}`
-    ),
-    14,
-    pageHeight - 12
-  );
+  const violations = Array.isArray(submission.violationEvents) ? submission.violationEvents : [];
 
-  const fileName = `Rapor_Exambogo_${sanitizeFilePart(submission.studentNisn)}_${sanitizeFilePart(submission.studentName)}.pdf`;
-  return finalizePdfDownload(doc, fileName, `Rapor Ujian: ${submission.studentName}`);
+  if (cursorY > pageHeight - 48) {
+    doc.addPage();
+    cursorY = 18;
+  }
+
+  doc.setTextColor(15, 23, 42);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(10);
+  doc.text('Catatan Pengawas Otomatis', 14, cursorY);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(9);
+
+  if (violations.length === 0) {
+    doc.text('Tidak ditemukan pelanggaran perpindahan tab atau jendela selama ujian berlangsung.', 14, cursorY + 6);
+    cursorY += 14;
+  } else {
+    const eventsBody = violations.map((ev, idx) => [String(idx + 1), toSafePdfText(ev)]);
+    autoTable(doc, {
+      startY: cursorY + 3,
+      head: [['No', 'Catatan Kejadian']],
+      body: eventsBody,
+      headStyles: { fillColor: [217, 119, 6], textColor: [255, 255, 255] },
+      styles: { fontSize: 8.5, cellPadding: 2.3 },
+    });
+    cursorY = ((doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY ?? cursorY + 18) + 8;
+  }
+
+  // Print-ready signature block
+  if (cursorY > pageHeight - 40) {
+    doc.addPage();
+    cursorY = 20;
+  }
+  const printDateStr = new Date().toLocaleDateString('id-ID', { dateStyle: 'long' });
+  doc.setTextColor(30, 41, 59);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(9);
+  doc.text(toSafePdfText(`Yogyakarta, ${printDateStr}`), 138, cursorY + 2);
+  doc.text('Guru Pengampu / Wali Kelas', 138, cursorY + 7);
+  doc.setDrawColor(148, 163, 184);
+  doc.line(138, cursorY + 23, 194, cursorY + 23);
+
+  const totalPages = doc.getNumberOfPages();
+  for (let p = 1; p <= totalPages; p += 1) {
+    doc.setPage(p);
+    doc.setFontSize(8);
+    doc.setTextColor(100, 116, 139);
+    doc.text(
+      toSafePdfText(
+        `Dicetak melalui Exambogo | ${SCHOOL_NAME} | ${printDateStr}`
+      ),
+      14,
+      pageHeight - 10
+    );
+    doc.text(`Halaman ${p} dari ${totalPages}`, 196, pageHeight - 10, { align: 'right' });
+  }
+
+  const fileName = `Lembar_Hasil_Exambogo_${sanitizeFilePart(submission.studentNisn)}_${sanitizeFilePart(submission.studentName)}.pdf`;
+  return finalizePdfDownload(doc, fileName, `Lembar Hasil & Jawaban: ${submission.studentName}`);
 }
 
 export function downloadClassAnalyticsPdf(
