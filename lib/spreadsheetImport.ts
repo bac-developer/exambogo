@@ -883,3 +883,201 @@ export function downloadClassAnalyticsExcel({
 
   return fileName;
 }
+
+export interface GradesRecapExcelParams {
+  submissions: SubmissionRecord[];
+  exams: ExamRecord[];
+  teacherName: string;
+  filterTitle?: string;
+}
+
+export function downloadAllGradesRecapExcel({
+  submissions,
+  exams,
+  teacherName,
+  filterTitle = 'Semua Ujian',
+}: GradesRecapExcelParams): string {
+  const examMap = new Map<string, ExamRecord>();
+  for (const ex of exams) {
+    examMap.set(ex.id, ex);
+  }
+
+  const sortedSubmissions = submissions
+    .slice()
+    .sort((a, b) => {
+      if (b.finalScore !== a.finalScore) return b.finalScore - a.finalScore;
+      return a.studentName.localeCompare(b.studentName, 'id');
+    });
+
+  // Sheet 1: Tabel siap filter & sortir (header langsung di baris 1)
+  const gradeHeaders = [
+    'No',
+    'NISN',
+    'Nama Siswa',
+    'Kelas',
+    'Judul Ujian',
+    'Mata Pelajaran',
+    'Skor PG',
+    'Maks PG',
+    'Skor Essay',
+    'Maks Essay',
+    'Nilai Akhir',
+    'KKM',
+    'Status Kelulusan',
+    'Status Koreksi',
+    'Peringatan Pengawas',
+    'Durasi Pengerjaan',
+    'Waktu Pengumpulan',
+  ];
+
+  const gradeRows: Array<Array<string | number>> =
+    sortedSubmissions.length > 0
+      ? sortedSubmissions.map((s, idx) => {
+          const itemKkm = examMap.get(s.examId)?.passingGrade ?? 75;
+          const kelulusanLabel =
+            s.gradingStatus === 'needs_essay_review'
+              ? 'Perlu Koreksi Essay'
+              : s.finalScore >= itemKkm
+                ? 'Tuntas'
+                : 'Remedial';
+          const koreksiLabel =
+            s.gradingStatus === 'needs_essay_review'
+              ? 'Menunggu Koreksi Essay'
+              : s.gradingStatus === 'completed'
+                ? 'Selesai Dikoreksi Guru'
+                : 'Dinilai Otomatis';
+
+          return [
+            idx + 1,
+            String(s.studentNisn || ''),
+            s.studentName || '-',
+            String(s.studentKelas || '-'),
+            s.examTitle || '-',
+            s.subject || examMap.get(s.examId)?.subject || '-',
+            Number(s.mcScore ?? 0),
+            Number(s.mcMaxScore ?? 0),
+            (s.essayMaxScore ?? 0) > 0 ? Number(s.essayScore ?? 0) : '-',
+            (s.essayMaxScore ?? 0) > 0 ? Number(s.essayMaxScore ?? 0) : '-',
+            Number(s.finalScore ?? 0),
+            itemKkm,
+            kelulusanLabel,
+            koreksiLabel,
+            Number(s.warningsCount ?? 0),
+            formatDurationText(s.durationUsedSeconds),
+            formatSubmissionTimestamp(s.submittedAt),
+          ];
+        })
+      : [
+          [
+            '-',
+            '-',
+            'Belum ada data nilai siswa',
+            '-',
+            '-',
+            '-',
+            '-',
+            '-',
+            '-',
+            '-',
+            '-',
+            '-',
+            '-',
+            '-',
+            '-',
+            '-',
+            '-',
+          ],
+        ];
+
+  const gradesSheet = XLSX.utils.aoa_to_sheet([gradeHeaders, ...gradeRows]);
+  if (sortedSubmissions.length > 0) {
+    for (let r = 1; r <= sortedSubmissions.length; r += 1) {
+      const nisnCellRef = XLSX.utils.encode_cell({ r, c: 1 });
+      if (gradesSheet[nisnCellRef]) {
+        gradesSheet[nisnCellRef].t = 's';
+        gradesSheet[nisnCellRef].z = '@';
+      }
+      const kelasCellRef = XLSX.utils.encode_cell({ r, c: 3 });
+      if (gradesSheet[kelasCellRef]) {
+        gradesSheet[kelasCellRef].t = 's';
+        gradesSheet[kelasCellRef].z = '@';
+      }
+    }
+  }
+  gradesSheet['!cols'] = [
+    { wch: 6 },
+    { wch: 16 },
+    { wch: 28 },
+    { wch: 10 },
+    { wch: 28 },
+    { wch: 20 },
+    { wch: 10 },
+    { wch: 10 },
+    { wch: 12 },
+    { wch: 12 },
+    { wch: 12 },
+    { wch: 8 },
+    { wch: 20 },
+    { wch: 24 },
+    { wch: 20 },
+    { wch: 18 },
+    { wch: 22 },
+  ];
+
+  // Sheet 2: Ringkasan Rekap
+  const total = sortedSubmissions.length;
+  const avg =
+    total > 0
+      ? Math.round(
+          (sortedSubmissions.reduce((acc, s) => acc + s.finalScore, 0) / total) * 10
+        ) / 10
+      : 0;
+  const highest = total > 0 ? Math.max(...sortedSubmissions.map((s) => s.finalScore)) : 0;
+  const lowest = total > 0 ? Math.min(...sortedSubmissions.map((s) => s.finalScore)) : 0;
+  const needsReviewCount = sortedSubmissions.filter(
+    (s) => s.gradingStatus === 'needs_essay_review'
+  ).length;
+  const passedCount = sortedSubmissions.filter((s) => {
+    const itemKkm = examMap.get(s.examId)?.passingGrade ?? 75;
+    return s.gradingStatus !== 'needs_essay_review' && s.finalScore >= itemKkm;
+  }).length;
+  const printDateStr = new Date().toLocaleString('id-ID', {
+    dateStyle: 'long',
+    timeStyle: 'short',
+  });
+
+  const infoSheetRows: Array<Array<string | number>> = [
+    ['REKAPITULASI NILAI SISWA - EXAMBOGO'],
+    ['Sekolah', SCHOOL_NAME],
+    ['Cakupan Filter', filterTitle],
+    ['Guru Pengampu', teacherName || 'Guru SD BOPKRI'],
+    ['Tanggal Unduh', printDateStr],
+    [],
+    ['RINGKASAN DATA NILAI', 'Jumlah / Nilai'],
+    ['Total Nilai Masuk', total],
+    ['Rata-Rata Nilai', avg],
+    ['Nilai Tertinggi', highest],
+    ['Nilai Terendah', lowest],
+    ['Tuntas KKM (Sudah Selesai Koreksi)', passedCount],
+    ['Menunggu Koreksi Essay', needsReviewCount],
+  ];
+  const summarySheet = XLSX.utils.aoa_to_sheet(infoSheetRows);
+  summarySheet['!cols'] = [{ wch: 36 }, { wch: 34 }];
+
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, gradesSheet, 'Rekap Nilai Siswa');
+  XLSX.utils.book_append_sheet(wb, summarySheet, 'Ringkasan Rekap');
+
+  const out = XLSX.write(wb, { bookType: 'xlsx', type: 'array' });
+  const fileName = `Rekap_Nilai_Exambogo_${sanitizeExcelFilePart(filterTitle)}.xlsx`;
+
+  triggerBlobDownload(
+    new Blob([out], {
+      type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    }),
+    fileName
+  );
+
+  return fileName;
+}
+

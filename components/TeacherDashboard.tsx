@@ -80,6 +80,7 @@ import {
 } from '@/lib/examUtils';
 import { seedSampleSchoolData } from '@/lib/seedData';
 import {
+  downloadAllGradesRecapExcel,
   downloadClassAnalyticsExcel,
   downloadQuestionTemplate,
   downloadStudentTemplate,
@@ -180,6 +181,7 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
   const [pdfPreview, setPdfPreview] = useState<GeneratedPdfResult | null>(null);
   const [pdfError, setPdfError] = useState<string | null>(null);
   const [analyticsExportNotice, setAnalyticsExportNotice] = useState<string | null>(null);
+  const [gradeExportNotice, setGradeExportNotice] = useState<string | null>(null);
 
   // Selected Exam for Question Bank editing
   const [selectedExamId, setSelectedExamId] = useState<string>('');
@@ -1637,6 +1639,33 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
     }
   };
 
+  const handleDownloadAllGradesExcel = () => {
+    setPdfError(null);
+    setGradeExportNotice(null);
+    try {
+      const selectedFilterExam =
+        gradeFilterExamId === 'all'
+          ? null
+          : classFilteredExams.find((e) => e.id === gradeFilterExamId) || null;
+      const filterTitle = selectedFilterExam
+        ? selectedFilterExam.title
+        : dashboardKelasFilter !== 'all'
+          ? `Semua Ujian Kelas ${dashboardKelasFilter}`
+          : 'Semua Ujian';
+      const teacherName = teacherProfile?.displayName || user?.displayName || 'Guru SD BOPKRI';
+      const fileName = downloadAllGradesRecapExcel({
+        submissions: filteredSubmissions,
+        exams: classFilteredExams,
+        teacherName,
+        filterTitle,
+      });
+      setGradeExportNotice(`Rekap nilai Excel (${fileName}) berhasil dibuat dan diunduh.`);
+    } catch (error) {
+      console.error('Gagal mengunduh rekap nilai Excel:', error);
+      setPdfError('Gagal membuat file Excel rekap nilai. Silakan coba lagi.');
+    }
+  };
+
   const handleDownloadAnalyticsPdf = () => {
     setPdfError(null);
     try {
@@ -3004,8 +3033,17 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
 
               <button
                 type="button"
+                onClick={handleDownloadAllGradesExcel}
+                className="inline-flex items-center gap-1.5 h-9 px-4 rounded-xl bg-emerald-700 text-white text-xs font-semibold hover:bg-emerald-800 whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5" />
+                Unduh Rekap Nilai Excel
+              </button>
+
+              <button
+                type="button"
                 onClick={handleDownloadAllGradesPdf}
-                className="inline-flex items-center gap-1.5 h-9 px-4 rounded-xl bg-blue-700 text-white text-xs font-semibold hover:bg-blue-800 cursor-pointer"
+                className="inline-flex items-center gap-1.5 h-9 px-4 rounded-xl bg-blue-700 text-white text-xs font-semibold hover:bg-blue-800 whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <FileDown className="w-3.5 h-3.5" />
                 Unduh Rekap Nilai PDF
@@ -3025,7 +3063,7 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
                             'ujian terpilih',
                     })
                   }
-                  className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-xl border border-red-200 bg-white text-red-700 text-xs font-semibold hover:bg-red-50 cursor-pointer"
+                  className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-xl border border-red-200 bg-white text-red-700 text-xs font-semibold hover:bg-red-50 whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   <Trash2 className="w-3.5 h-3.5" />
                   Hapus Semua Nilai
@@ -3033,6 +3071,20 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
               )}
             </div>
           </div>
+
+          {gradeExportNotice && (
+            <div className="px-6 py-3 bg-emerald-50 border-b border-emerald-200 text-xs text-emerald-800 flex items-center justify-between gap-3">
+              <span>{gradeExportNotice}</span>
+              <button
+                type="button"
+                onClick={() => setGradeExportNotice(null)}
+                className="text-emerald-700 hover:text-emerald-900 cursor-pointer"
+                aria-label="Tutup notifikasi rekap nilai Excel"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          )}
 
           {filteredSubmissions.length === 0 ? (
             <div className="p-10 text-center text-sm text-slate-500">

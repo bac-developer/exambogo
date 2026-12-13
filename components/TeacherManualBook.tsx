@@ -242,9 +242,9 @@ const CHAPTERS: ManualChapter[] = [
           'Siswa dapat mengunduh langsung Lembar Hasil PDF siap cetak (berisi nilai akhir, skor PG, skor essay, serta rincian tiap soal dengan status Benar/Salah) dari Ruang Ujian Siswa HANYA setelah seluruh soal Essay pada ujian tersebut selesai dikoreksi dan diterbitkan oleh guru.',
       },
       {
-        title: 'Unduh Rekap Nilai & Hapus Data Nilai',
+        title: 'Unduh Rekap Nilai (Excel / PDF) & Hapus Data Nilai',
         detail:
-          'Guru dapat mengunduh PDF tiap siswa kapan saja dari kolom aksi, mengunduh Rekap Nilai PDF sesuai filter ujian melalui tombol Unduh Rekap Nilai PDF, atau menghapus data nilai satuan maupun massal (Hapus Semua Nilai) apabila diperlukan ujian ulang.',
+          'Guru dapat mengunduh PDF tiap siswa kapan saja dari kolom aksi, mengunduh Rekap Nilai Excel (.xlsx) maupun Rekap Nilai PDF sesuai filter ujian melalui tombol Unduh Rekap Nilai Excel / Unduh Rekap Nilai PDF, atau menghapus data nilai satuan maupun massal (Hapus Semua Nilai) apabila diperlukan ujian ulang.',
       },
     ],
     note:
