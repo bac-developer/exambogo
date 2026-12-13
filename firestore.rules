@@ -50,7 +50,7 @@ service cloud.firestore {
     }
 
     match /students/{nisn} {
-      allow get: if resource.data.active == true || canManage(resource.data.teacherId);
+      allow get: if resource == null || resource.data.active == true || canManage(resource.data.teacherId);
       allow list, delete: if canManage(resource.data.teacherId);
       allow create: if nisn.matches('^[0-9]{8,20}$') &&
         request.resource.data.nisn == nisn &&

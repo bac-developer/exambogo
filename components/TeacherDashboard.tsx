@@ -206,6 +206,7 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
   const [stuKelas, setStuKelas] = useState('1.1');
   const [studentSearch, setStudentSearch] = useState('');
   const [studentError, setStudentError] = useState<string | null>(null);
+  const [studentSuccess, setStudentSuccess] = useState<string | null>(null);
   const [savingStudent, setSavingStudent] = useState(false);
 
   // Teacher Register Class Selection
@@ -809,37 +810,117 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
 
   const handleAddStudent = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!user) return;
+    if (!user) {
+      setStudentError('Sesi login guru belum siap. Silakan muat ulang halaman.');
+      return;
+    }
+
     const cleanNisn = stuNisn.trim().replace(/[^0-9]/g, '');
-    if (!/^[0-9]{8,20}$/.test(cleanNisn) || stuNama.trim().length < 2) return;
+    const cleanNama = stuNama.trim().slice(0, 100);
+    const cleanKelas = stuKelas.trim().slice(0, 20) || '1.1';
+
+    if (!/^[0-9]{8,20}$/.test(cleanNisn)) {
+      setStudentError('NISN wajib berupa 8–20 digit angka tanpa spasi.');
+      setStudentSuccess(null);
+      return;
+    }
+    if (cleanNama.length < 2) {
+      setStudentError('Nama lengkap siswa minimal 2 karakter.');
+      setStudentSuccess(null);
+      return;
+    }
 
     setStudentError(null);
+    setStudentSuccess(null);
     setSavingStudent(true);
     try {
-      const existingSnap = await getDoc(doc(db, 'students', cleanNisn));
-      if (existingSnap.exists() && existingSnap.data()?.teacherId !== user.uid) {
-        setStudentError(
-          `NISN ${cleanNisn} sudah terdaftar oleh akun guru lain. Gunakan NISN yang berbeda.`
+      const localMatch = students.find((s) => s.nisn === cleanNisn);
+      if (localMatch) {
+        await updateDoc(doc(db, 'students', cleanNisn), {
+          nama: cleanNama,
+          kelas: cleanKelas,
+          active: true,
+          updatedAt: serverTimestamp(),
+        });
+        setStudents((prev) =>
+          prev.map((s) =>
+            s.nisn === cleanNisn
+              ? { ...s, nama: cleanNama, kelas: cleanKelas, active: true }
+              : s
+          )
         );
+        setStuNisn('');
+        setStuNama('');
+        setStudentSuccess(`Data siswa "${cleanNama}" (${cleanNisn}) berhasil diperbarui.`);
+        await fetchDashboardData();
         return;
       }
 
-      await setDoc(doc(db, 'students', cleanNisn), {
-        nisn: cleanNisn,
-        nama: stuNama.trim().slice(0, 100),
-        kelas: stuKelas.trim().slice(0, 20) || '1.1',
-        active: true,
-        teacherId: user.uid,
-        createdAt: existingSnap.exists()
-          ? existingSnap.data()?.createdAt || serverTimestamp()
-          : serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
+      let existingSnap = null;
+      try {
+        existingSnap = await getDoc(doc(db, 'students', cleanNisn));
+      } catch (readErr) {
+        const readMsg = readErr instanceof Error ? readErr.message : String(readErr);
+        if (readMsg.includes('permission') || readMsg.includes('PERMISSION_DENIED')) {
+          setStudentError(
+            `NISN ${cleanNisn} sudah terdaftar oleh akun guru lain. Gunakan NISN yang berbeda.`
+          );
+          return;
+        }
+        throw readErr;
+      }
+
+      if (existingSnap.exists()) {
+        const ownerId = existingSnap.data()?.teacherId;
+        if (ownerId && ownerId !== user.uid && !isAdmin) {
+          setStudentError(
+            `NISN ${cleanNisn} sudah terdaftar oleh akun guru lain. Gunakan NISN yang berbeda.`
+          );
+          return;
+        }
+        await updateDoc(doc(db, 'students', cleanNisn), {
+          nama: cleanNama,
+          kelas: cleanKelas,
+          active: true,
+          updatedAt: serverTimestamp(),
+        });
+        setStudentSuccess(`Data siswa "${cleanNama}" (${cleanNisn}) berhasil diperbarui.`);
+      } else {
+        await setDoc(doc(db, 'students', cleanNisn), {
+          nisn: cleanNisn,
+          nama: cleanNama,
+          kelas: cleanKelas,
+          active: true,
+          teacherId: user.uid,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        setStudents((prev) => [
+          ...prev,
+          {
+            nisn: cleanNisn,
+            nama: cleanNama,
+            kelas: cleanKelas,
+            active: true,
+            teacherId: user.uid,
+          },
+        ]);
+        setStudentSuccess(`Data siswa "${cleanNama}" (${cleanNisn}) berhasil disimpan.`);
+      }
+
       setStuNisn('');
       setStuNama('');
       await fetchDashboardData();
     } catch (error) {
-      handleFirestoreError(error, OperationType.CREATE, `students/${cleanNisn}`);
+      const msg = error instanceof Error ? error.message : String(error);
+      if (msg.includes('permission') || msg.includes('PERMISSION_DENIED')) {
+        setStudentError(
+          'Gagal menyimpan: NISN sudah dimiliki akun guru lain atau akun belum terverifikasi sebagai guru aktif.'
+        );
+      } else {
+        setStudentError('Gagal menyimpan data siswa ke database. Silakan coba lagi.');
+      }
+      console.error(`Gagal menyimpan students/${cleanNisn}:`, error);
     } finally {
       setSavingStudent(false);
     }
@@ -901,23 +982,33 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
         unknownRows.map(async (row) => {
           try {
             const snap = await getDoc(doc(db, 'students', row.nisn));
-            return { row, snap };
-          } catch {
-            return { row, snap: null };
+            return { row, snap, conflict: false };
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            const isPerm = msg.includes('permission') || msg.includes('PERMISSION_DENIED');
+            return { row, snap: null, conflict: isPerm };
           }
         })
       );
-      const remoteSnapMap = new Map(existingChecks.map((item) => [item.row.nisn, item.snap]));
+      const remoteCheckMap = new Map(existingChecks.map((item) => [item.row.nisn, item]));
 
       for (const row of parsed.rows) {
         if (ownStudentsMap.has(row.nisn)) {
           operations.push({ type: 'update', row });
           continue;
         }
-        const remoteSnap = remoteSnapMap.get(row.nisn);
+        const remoteCheck = remoteCheckMap.get(row.nisn);
+        if (remoteCheck?.conflict) {
+          conflictErrors.push({
+            rowNumber: row.rowNumber,
+            message: `NISN ${row.nisn} (${row.nama}) sudah terdaftar oleh akun guru lain.`,
+          });
+          continue;
+        }
+        const remoteSnap = remoteCheck?.snap;
         if (remoteSnap && remoteSnap.exists()) {
           const ownerId = remoteSnap.data()?.teacherId;
-          if (ownerId !== user.uid && !isAdmin) {
+          if (ownerId && ownerId !== user.uid && !isAdmin) {
             conflictErrors.push({
               rowNumber: row.rowNumber,
               message: `NISN ${row.nisn} (${row.nama}) sudah terdaftar oleh akun guru lain.`,
@@ -1349,7 +1440,8 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
       setSeedMessage(`Data siswa ${cleanName} berhasil diperbarui.`);
       await fetchDashboardData();
     } catch (error) {
-      handleFirestoreError(error, OperationType.UPDATE, `students/${editingStudent.nisn}`);
+      setEditStudentError('Gagal menyimpan perubahan data siswa. Silakan coba lagi.');
+      console.error(`Gagal memperbarui students/${editingStudent.nisn}:`, error);
     } finally {
       setSavingEditStudent(false);
     }
@@ -2664,6 +2756,11 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
               {studentError && (
                 <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs text-red-700">
                   {studentError}
+                </div>
+              )}
+              {studentSuccess && (
+                <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-800">
+                  {studentSuccess}
                 </div>
               )}
               <button
