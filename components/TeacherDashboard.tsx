@@ -35,7 +35,6 @@ import {
   getDoc,
   getDocs,
   limit,
-  orderBy,
   query,
   serverTimestamp,
   setDoc,
@@ -98,6 +97,48 @@ function sortQuestions(list: QuestionRecord[]): QuestionRecord[] {
   return list.slice().sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
 }
 
+function sanitizeQuestionForFirestore(
+  q: QuestionRecord,
+  fallbackTeacherId: string
+): QuestionRecord {
+  return {
+    id: q.id,
+    examId: q.examId,
+    order: Number(q.order) || 1,
+    type: q.type === 'essay' ? 'essay' : 'mc',
+    prompt: (q.prompt || '').trim().slice(0, 2000),
+    imageUrl: typeof q.imageUrl === 'string' ? q.imageUrl.trim().slice(0, 500) : '',
+    options: Array.isArray(q.options) ? q.options.map((o) => String(o ?? '')) : [],
+    points: Math.min(100, Math.max(1, Number(q.points) || 10)),
+    answerHash: typeof q.answerHash === 'string' ? q.answerHash : '',
+    rubric:
+      q.type === 'essay' && typeof q.rubric === 'string'
+        ? q.rubric.trim().slice(0, 500)
+        : '',
+    teacherId: q.teacherId || fallbackTeacherId,
+    createdAt: q.createdAt ?? Timestamp.now(),
+  };
+}
+
+function mergeQuestionLists(
+  embedded: QuestionRecord[],
+  subcollection: QuestionRecord[],
+  fallbackTeacherId: string
+): QuestionRecord[] {
+  const byId = new Map<string, QuestionRecord>();
+  for (const q of subcollection) {
+    if (q?.id) {
+      byId.set(q.id, sanitizeQuestionForFirestore(q, fallbackTeacherId));
+    }
+  }
+  for (const q of embedded) {
+    if (q?.id) {
+      byId.set(q.id, sanitizeQuestionForFirestore(q, fallbackTeacherId));
+    }
+  }
+  return sortQuestions(Array.from(byId.values()));
+}
+
 export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) {
   const {
     user,
@@ -133,6 +174,7 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
   const [selectedExamId, setSelectedExamId] = useState<string>('');
   const [examQuestions, setExamQuestions] = useState<QuestionRecord[]>([]);
   const [answerKeys, setAnswerKeys] = useState<Record<string, MCOption>>({});
+  const [loadingQuestions, setLoadingQuestions] = useState(false);
 
   // Create Exam Form
   const [newExamTitle, setNewExamTitle] = useState('');
@@ -280,10 +322,109 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
     }
   }, [authReady, uid, isVerified, isAdmin, isApprovedTeacher]);
 
+  const fetchAuthoritativeExamQuestions = useCallback(
+    async (
+      examId: string,
+      ownerUid: string
+    ): Promise<{ questions: QuestionRecord[]; embeddedCount: number }> => {
+      const [examSnap, qSnap] = await Promise.all([
+        getDoc(doc(db, 'exams', examId)),
+        getDocs(
+          query(
+            collection(db, 'exams', examId, 'questions'),
+            where('teacherId', '==', ownerUid),
+            limit(100)
+          )
+        ),
+      ]);
+
+      const freshExam = examSnap.exists() ? (examSnap.data() as ExamRecord) : null;
+      const embedded = Array.isArray(freshExam?.questions) ? freshExam.questions : [];
+      const subDocs = qSnap.docs.map((d) => d.data() as QuestionRecord);
+      const merged = mergeQuestionLists(embedded, subDocs, ownerUid);
+
+      return { questions: merged, embeddedCount: embedded.length };
+    },
+    []
+  );
+
+  const loadSelectedExamDetails = useCallback(
+    async (examId: string, isCancelled?: () => boolean) => {
+      if (!authReady || !uid || !isVerified || !isApprovedTeacher || !examId) {
+        return;
+      }
+
+      setLoadingQuestions(true);
+      try {
+        const { questions: mergedQ, embeddedCount } = await fetchAuthoritativeExamQuestions(
+          examId,
+          uid
+        );
+
+        // Self-heal if subcollection contains recovered questions missing from embedded array
+        if (mergedQ.length > embeddedCount) {
+          try {
+            await updateDoc(doc(db, 'exams', examId), {
+              questionCount: mergedQ.length,
+              questions: mergedQ,
+              updatedAt: serverTimestamp(),
+            });
+            setExams((prev) =>
+              prev.map((ex) =>
+                ex.id === examId
+                  ? { ...ex, questionCount: mergedQ.length, questions: mergedQ }
+                  : ex
+              )
+            );
+          } catch {
+            // Non-fatal sync error; state still displays merged questions
+          }
+        }
+
+        const keyMap: Record<string, MCOption> = {};
+        try {
+          const kSnap = await getDocs(
+            query(
+              collection(db, 'exams', examId, 'answer_keys'),
+              where('teacherId', '==', uid),
+              limit(100)
+            )
+          );
+          for (const docSnap of kSnap.docs) {
+            const data = docSnap.data() as AnswerKeyRecord;
+            if (data.correctOption) {
+              keyMap[data.questionId] = data.correctOption;
+            }
+          }
+        } catch (keyErr) {
+          console.warn('Gagal memuat kunci jawaban ujian:', keyErr);
+        }
+
+        if (!isCancelled?.()) {
+          setExamQuestions(mergedQ);
+          setAnswerKeys(keyMap);
+        }
+      } catch (error) {
+        if (!isCancelled?.()) {
+          setQuestionError('Gagal memuat daftar soal ujian. Coba klik Segarkan Data.');
+          console.error(`Gagal memuat soal exams/${examId}:`, error);
+        }
+      } finally {
+        if (!isCancelled?.()) {
+          setLoadingQuestions(false);
+        }
+      }
+    },
+    [authReady, uid, isVerified, isApprovedTeacher, fetchAuthoritativeExamQuestions]
+  );
+
   const handleManualRefresh = async () => {
     setRefreshingData(true);
     try {
       await fetchDashboardData();
+      if (selectedExamId) {
+        await loadSelectedExamDetails(selectedExamId);
+      }
     } finally {
       setRefreshingData(false);
     }
@@ -297,58 +438,22 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
     return () => window.clearTimeout(timer);
   }, [authReady, uid, isVerified, isApprovedTeacher, fetchDashboardData]);
 
-  // Load questions & answer keys when selectedExamId changes (prefers embedded exams/{examId}.questions)
+  // Load questions & answer keys whenever selectedExamId changes
   useEffect(() => {
     if (!authReady || !uid || !isVerified || !isApprovedTeacher || !selectedExamId) {
       return;
     }
 
     let cancelled = false;
-    const targetExam = exams.find((e) => e.id === selectedExamId);
+    const timer = window.setTimeout(() => {
+      void loadSelectedExamDetails(selectedExamId, () => cancelled);
+    }, 0);
 
-    const loadDetails = async () => {
-      try {
-        let loadedQ: QuestionRecord[] = [];
-        if (targetExam && Array.isArray(targetExam.questions) && targetExam.questions.length > 0) {
-          loadedQ = sortQuestions(targetExam.questions);
-        } else {
-          const qSnap = await getDocs(
-            query(
-              collection(db, 'exams', selectedExamId, 'questions'),
-              orderBy('order', 'asc'),
-              limit(100)
-            )
-          );
-          loadedQ = sortQuestions(qSnap.docs.map((d) => d.data() as QuestionRecord));
-        }
-
-        const kSnap = await getDocs(
-          query(collection(db, 'exams', selectedExamId, 'answer_keys'), limit(100))
-        );
-        const map: Record<string, MCOption> = {};
-        for (const docSnap of kSnap.docs) {
-          const data = docSnap.data() as AnswerKeyRecord;
-          if (data.correctOption) {
-            map[data.questionId] = data.correctOption;
-          }
-        }
-
-        if (!cancelled) {
-          setExamQuestions(loadedQ);
-          setAnswerKeys(map);
-        }
-      } catch (error) {
-        if (!cancelled) {
-          handleFirestoreError(error, OperationType.LIST, `exams/${selectedExamId}/questions`);
-        }
-      }
-    };
-
-    void loadDetails();
     return () => {
       cancelled = true;
+      window.clearTimeout(timer);
     };
-  }, [authReady, uid, isVerified, isApprovedTeacher, selectedExamId, exams]);
+  }, [authReady, uid, isVerified, isApprovedTeacher, selectedExamId, loadSelectedExamDetails]);
 
   const handleSeedSample = async () => {
     if (!user || !isAdmin || seeding) return;
@@ -367,6 +472,7 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
       setSelectedExamId(res.examId);
       setAnalyticsExamId(res.examId);
       await fetchDashboardData();
+      await loadSelectedExamDetails(res.examId);
       setSeedMessage(
         `Berhasil memuat data contoh akun Anda (Kelas ${preferredKelas}): Ujian Matematika (${res.accessCode}) & 3 NISN siswa (${res.sampleNisns.join(', ')}).`
       );
@@ -411,6 +517,8 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
       });
       await batch.commit();
 
+      setExamQuestions([]);
+      setAnswerKeys({});
       setSelectedExamId(examId);
       setNewExamTitle('');
       setNewExamSubject('');
@@ -448,9 +556,22 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
     try {
       if (deleteTarget.kind === 'exam') {
         const exam = deleteTarget.exam;
+        const examOwnerUid = exam.teacherId || uid || '';
         const [qSnap, kSnap, codeSnap] = await Promise.all([
-          getDocs(collection(db, 'exams', exam.id, 'questions')),
-          getDocs(collection(db, 'exams', exam.id, 'answer_keys')),
+          getDocs(
+            query(
+              collection(db, 'exams', exam.id, 'questions'),
+              where('teacherId', '==', examOwnerUid),
+              limit(200)
+            )
+          ),
+          getDocs(
+            query(
+              collection(db, 'exams', exam.id, 'answer_keys'),
+              where('teacherId', '==', examOwnerUid),
+              limit(200)
+            )
+          ),
           getDoc(doc(db, 'exam_codes', exam.accessCode)),
         ]);
 
@@ -543,11 +664,21 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
     setQuestionError(null);
     setSavingQuestion(true);
     const qId = `q_${Date.now()}`;
-    const order = examQuestions.length + 1;
 
     try {
       const targetExam = exams.find((ex) => ex.id === selectedExamId);
       const ownerId = targetExam?.teacherId || user.uid;
+
+      const { questions: currentQuestions } = await fetchAuthoritativeExamQuestions(
+        selectedExamId,
+        ownerId
+      );
+      if (currentQuestions.length >= 100) {
+        setQuestionError('Maksimal 100 soal per sesi ujian.');
+        return;
+      }
+
+      const order = currentQuestions.length + 1;
 
       const options =
         qType === 'mc'
@@ -561,22 +692,25 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
       const answerHash =
         qType === 'mc' ? await hashMcAnswer(selectedExamId, qId, qCorrect) : '';
 
-      const newEmbeddedQuestion: QuestionRecord = {
-        id: qId,
-        examId: selectedExamId,
-        order,
-        type: qType,
-        prompt: qPrompt.trim().slice(0, 2000),
-        imageUrl: cleanImageUrl,
-        options,
-        points: Math.min(100, Math.max(1, Number(qPoints) || 10)),
-        answerHash,
-        rubric: qType === 'essay' ? qRubric.trim().slice(0, 500) : '',
-        teacherId: ownerId,
-        createdAt: Timestamp.now(),
-      };
+      const newEmbeddedQuestion = sanitizeQuestionForFirestore(
+        {
+          id: qId,
+          examId: selectedExamId,
+          order,
+          type: qType,
+          prompt: qPrompt.trim().slice(0, 2000),
+          imageUrl: cleanImageUrl,
+          options,
+          points: Math.min(100, Math.max(1, Number(qPoints) || 10)),
+          answerHash,
+          rubric: qType === 'essay' ? qRubric.trim().slice(0, 500) : '',
+          teacherId: ownerId,
+          createdAt: Timestamp.now(),
+        },
+        ownerId
+      );
 
-      const nextEmbeddedQuestions = [...examQuestions, newEmbeddedQuestion];
+      const nextEmbeddedQuestions = [...currentQuestions, newEmbeddedQuestion];
 
       const batch = writeBatch(db);
       batch.set(doc(db, 'exams', selectedExamId, 'questions', qId), {
@@ -597,6 +731,17 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
       await batch.commit();
 
       setExamQuestions(nextEmbeddedQuestions);
+      setExams((prev) =>
+        prev.map((ex) =>
+          ex.id === selectedExamId
+            ? {
+                ...ex,
+                questionCount: nextEmbeddedQuestions.length,
+                questions: nextEmbeddedQuestions,
+              }
+            : ex
+        )
+      );
       if (qType === 'mc') {
         setAnswerKeys((prev) => ({ ...prev, [qId]: qCorrect }));
       }
@@ -608,8 +753,8 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
       setQOptC('');
       setQOptD('');
       setQRubric('');
-      await fetchDashboardData();
     } catch (error) {
+      setQuestionError('Gagal menyimpan soal ke database. Silakan coba lagi.');
       handleFirestoreError(error, OperationType.CREATE, `exams/${selectedExamId}/questions/${qId}`);
     } finally {
       setSavingQuestion(false);
@@ -618,9 +763,16 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
 
   const handleDeleteQuestion = async (q: QuestionRecord) => {
     try {
-      const nextEmbeddedQuestions = examQuestions
+      const ownerId = q.teacherId || user?.uid || '';
+      const { questions: currentQuestions } = await fetchAuthoritativeExamQuestions(
+        q.examId,
+        ownerId
+      );
+      const nextEmbeddedQuestions = currentQuestions
         .filter((item) => item.id !== q.id)
-        .map((item, idx) => ({ ...item, order: idx + 1 }));
+        .map((item, idx) =>
+          sanitizeQuestionForFirestore({ ...item, order: idx + 1 }, ownerId)
+        );
 
       const batch = writeBatch(db);
       batch.delete(doc(db, 'exams', q.examId, 'questions', q.id));
@@ -633,8 +785,24 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
       await batch.commit();
 
       setExamQuestions(nextEmbeddedQuestions);
-      await fetchDashboardData();
+      setExams((prev) =>
+        prev.map((ex) =>
+          ex.id === q.examId
+            ? {
+                ...ex,
+                questionCount: nextEmbeddedQuestions.length,
+                questions: nextEmbeddedQuestions,
+              }
+            : ex
+        )
+      );
+      setAnswerKeys((prev) => {
+        const copy = { ...prev };
+        delete copy[q.id];
+        return copy;
+      });
     } catch (error) {
+      setQuestionError('Gagal menghapus soal. Silakan coba lagi.');
       handleFirestoreError(error, OperationType.DELETE, `exams/${q.examId}/questions/${q.id}`);
     }
   };
@@ -838,16 +1006,21 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
         return;
       }
 
-      if (examQuestions.length + parsed.rows.length > 100) {
+      const targetExam = exams.find((ex) => ex.id === selectedExamId);
+      const ownerId = targetExam?.teacherId || user.uid;
+      const { questions: currentQuestions } = await fetchAuthoritativeExamQuestions(
+        selectedExamId,
+        ownerId
+      );
+
+      if (currentQuestions.length + parsed.rows.length > 100) {
         setQuestionImportFeedback({
           type: 'error',
-          message: `Maksimal 100 soal per ujian (saat ini ${examQuestions.length} soal, file berisi ${parsed.rows.length} soal valid).`,
+          message: `Maksimal 100 soal per ujian (saat ini ${currentQuestions.length} soal, file berisi ${parsed.rows.length} soal valid).`,
         });
         return;
       }
 
-      const targetExam = exams.find((ex) => ex.id === selectedExamId);
-      const ownerId = targetExam?.teacherId || user.uid;
       const baseTime = Date.now();
 
       const addedQuestions: QuestionRecord[] = [];
@@ -857,26 +1030,29 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
       for (let i = 0; i < parsed.rows.length; i += 1) {
         const row = parsed.rows[i];
         const qId = `q_${baseTime}_${i}`;
-        const order = examQuestions.length + i + 1;
+        const order = currentQuestions.length + i + 1;
         const answerHash =
           row.type === 'mc' && row.correctOption
             ? await hashMcAnswer(selectedExamId, qId, row.correctOption)
             : '';
 
-        const newQuestion: QuestionRecord = {
-          id: qId,
-          examId: selectedExamId,
-          order,
-          type: row.type,
-          prompt: row.prompt,
-          imageUrl: row.imageUrl,
-          options: row.options,
-          points: row.points,
-          answerHash,
-          rubric: row.type === 'essay' ? row.rubric : '',
-          teacherId: ownerId,
-          createdAt: Timestamp.now(),
-        };
+        const newQuestion = sanitizeQuestionForFirestore(
+          {
+            id: qId,
+            examId: selectedExamId,
+            order,
+            type: row.type,
+            prompt: row.prompt,
+            imageUrl: row.imageUrl,
+            options: row.options,
+            points: row.points,
+            answerHash,
+            rubric: row.type === 'essay' ? row.rubric : '',
+            teacherId: ownerId,
+            createdAt: Timestamp.now(),
+          },
+          ownerId
+        );
 
         addedQuestions.push(newQuestion);
         if (row.type === 'mc' && row.correctOption) {
@@ -895,7 +1071,7 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
         });
       }
 
-      const mergedQuestions = [...examQuestions, ...addedQuestions];
+      const mergedQuestions = [...currentQuestions, ...addedQuestions];
       batch.update(doc(db, 'exams', selectedExamId), {
         questionCount: mergedQuestions.length,
         questions: mergedQuestions,
@@ -904,8 +1080,18 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
       await batch.commit();
 
       setExamQuestions(mergedQuestions);
+      setExams((prev) =>
+        prev.map((ex) =>
+          ex.id === selectedExamId
+            ? {
+                ...ex,
+                questionCount: mergedQuestions.length,
+                questions: mergedQuestions,
+              }
+            : ex
+        )
+      );
       setAnswerKeys((prev) => ({ ...prev, ...addedKeys }));
-      await fetchDashboardData();
 
       setQuestionImportFeedback({
         type: 'success',
@@ -967,14 +1153,14 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
       const qSnap = await getDocs(
         query(
           collection(db, 'exams', sub.examId, 'questions'),
-          orderBy('order', 'asc'),
+          where('teacherId', '==', sub.teacherId || user?.uid || ''),
           limit(100)
         )
       );
       setGradingQuestions(
-        qSnap.docs
-          .map((d) => d.data() as QuestionRecord)
-          .filter((q) => q.type === 'essay')
+        sortQuestions(qSnap.docs.map((d) => d.data() as QuestionRecord)).filter(
+          (q) => q.type === 'essay'
+        )
       );
     } catch (error) {
       handleFirestoreError(error, OperationType.LIST, `exams/${sub.examId}/questions`);
@@ -1183,7 +1369,7 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
         const qSnap = await getDocs(
           query(
             collection(db, 'exams', sub.examId, 'questions'),
-            orderBy('order', 'asc'),
+            where('teacherId', '==', sub.teacherId || user?.uid || ''),
             limit(100)
           )
         );
@@ -1203,8 +1389,13 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
     setDashboardKelasFilter(nextClass);
     const matchingExams =
       nextClass === 'all' ? exams : exams.filter((e) => e.kelas === nextClass);
-    setSelectedExamId(matchingExams[0]?.id || '');
-    setAnalyticsExamId(matchingExams[0]?.id || '');
+    const nextExamId = matchingExams[0]?.id || '';
+    if (!nextExamId) {
+      setExamQuestions([]);
+      setAnswerKeys({});
+    }
+    setSelectedExamId(nextExamId);
+    setAnalyticsExamId(nextExamId);
     setGradeFilterExamId('all');
     if (nextClass !== 'all') {
       setStuKelas(nextClass);
@@ -2112,19 +2303,23 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
 
                   <label
                     className={`flex items-center justify-center gap-2.5 w-full h-11 px-4 rounded-xl border border-dashed border-slate-300 bg-slate-50 text-xs font-semibold text-slate-700 hover:bg-slate-100 hover:border-slate-400 transition-colors ${
-                      importingQuestions ? 'opacity-60 pointer-events-none' : 'cursor-pointer'
+                      importingQuestions || loadingQuestions
+                        ? 'opacity-60 pointer-events-none'
+                        : 'cursor-pointer'
                     }`}
                   >
                     <Upload className="w-4 h-4 text-blue-700" />
                     <span>
                       {importingQuestions
                         ? 'Membaca & Menyimpan Soal...'
-                        : 'Pilih File Soal (.csv, .xlsx, .xls)'}
+                        : loadingQuestions
+                          ? 'Memuat Bank Soal...'
+                          : 'Pilih File Soal (.csv, .xlsx, .xls)'}
                     </span>
                     <input
                       type="file"
                       accept=".csv,.xlsx,.xls"
-                      disabled={importingQuestions}
+                      disabled={importingQuestions || loadingQuestions}
                       onChange={(e) => void handleUploadQuestionsFile(e)}
                       className="sr-only"
                     />
@@ -2320,11 +2515,15 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
 
                   <button
                     type="submit"
-                    disabled={savingQuestion}
+                    disabled={savingQuestion || loadingQuestions}
                     className="inline-flex items-center gap-2 px-5 h-10 rounded-xl bg-blue-700 text-white text-sm font-semibold hover:bg-blue-800 cursor-pointer disabled:opacity-60"
                   >
                     <Plus className="w-4 h-4" />
-                    {savingQuestion ? 'Menyimpan...' : 'Simpan Soal'}
+                    {savingQuestion
+                      ? 'Menyimpan...'
+                      : loadingQuestions
+                        ? 'Memuat Soal...'
+                        : 'Simpan Soal'}
                   </button>
                 </form>
 
@@ -2332,7 +2531,9 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
                   <h3 className="text-sm font-bold text-slate-900">
                     Daftar Soal Tersimpan ({examQuestions.length})
                   </h3>
-                  {examQuestions.length === 0 ? (
+                  {loadingQuestions && examQuestions.length === 0 ? (
+                    <p className="text-xs text-slate-500">Memuat daftar soal dari database...</p>
+                  ) : examQuestions.length === 0 ? (
                     <p className="text-xs text-slate-500">Belum ada soal pada ujian ini.</p>
                   ) : (
                     <div className="divide-y divide-slate-200">
