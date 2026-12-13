@@ -79,6 +79,7 @@ import {
 } from '@/lib/examUtils';
 import { seedSampleSchoolData } from '@/lib/seedData';
 import {
+  downloadClassAnalyticsExcel,
   downloadQuestionTemplate,
   downloadStudentTemplate,
   ImportRowError,
@@ -169,6 +170,7 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
   const [seedMessage, setSeedMessage] = useState<string | null>(null);
   const [pdfPreview, setPdfPreview] = useState<GeneratedPdfResult | null>(null);
   const [pdfError, setPdfError] = useState<string | null>(null);
+  const [analyticsExportNotice, setAnalyticsExportNotice] = useState<string | null>(null);
 
   // Selected Exam for Question Bank editing
   const [selectedExamId, setSelectedExamId] = useState<string>('');
@@ -1653,6 +1655,32 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
     }
   };
 
+  const handleDownloadAnalyticsExcel = () => {
+    setPdfError(null);
+    setAnalyticsExportNotice(null);
+    try {
+      const teacherName = teacherProfile?.displayName || user?.displayName || 'Guru SD BOPKRI';
+      const filterTitle = selectedAnalyticsExam
+        ? selectedAnalyticsExam.title
+        : dashboardKelasFilter !== 'all'
+          ? `Rekap Analitik Kelas ${dashboardKelasFilter}`
+          : 'Rekap Analitik Semua Ujian';
+
+      const fileName = downloadClassAnalyticsExcel({
+        exam: selectedAnalyticsExam,
+        exams: classFilteredExams,
+        submissions: analyticsStats.targetList,
+        summary: analyticsStats,
+        teacherName,
+        filterTitle,
+      });
+      setAnalyticsExportNotice(`Rekap analitik Excel (${fileName}) berhasil dibuat dan diunduh.`);
+    } catch (error) {
+      console.error('Gagal mengunduh rekap analitik Excel:', error);
+      setPdfError('Gagal membuat file Excel rekap analitik. Silakan coba lagi.');
+    }
+  };
+
   if (!authReady) {
     return (
       <section className="max-w-4xl mx-auto px-6 py-16 text-center text-sm text-slate-500">
@@ -3113,15 +3141,39 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
               </select>
             </div>
 
-            <button
-              type="button"
-              onClick={handleDownloadAnalyticsPdf}
-              className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-blue-700 text-white text-sm font-semibold hover:bg-blue-800 cursor-pointer"
-            >
-              <FileDown className="w-4 h-4" />
-              Unduh Rekap Analitik PDF
-            </button>
+            <div className="flex flex-wrap items-center gap-2.5">
+              <button
+                type="button"
+                onClick={handleDownloadAnalyticsExcel}
+                className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-emerald-700 text-white text-sm font-semibold hover:bg-emerald-800 cursor-pointer"
+              >
+                <FileSpreadsheet className="w-4 h-4" />
+                Unduh Rekap Analitik Excel
+              </button>
+              <button
+                type="button"
+                onClick={handleDownloadAnalyticsPdf}
+                className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-blue-700 text-white text-sm font-semibold hover:bg-blue-800 cursor-pointer"
+              >
+                <FileDown className="w-4 h-4" />
+                Unduh Rekap Analitik PDF
+              </button>
+            </div>
           </div>
+
+          {analyticsExportNotice && (
+            <div className="p-4 rounded-xl bg-emerald-50 border border-emerald-200 text-sm text-emerald-800 flex items-center justify-between gap-3">
+              <span>{analyticsExportNotice}</span>
+              <button
+                type="button"
+                onClick={() => setAnalyticsExportNotice(null)}
+                className="text-emerald-700 hover:text-emerald-900 cursor-pointer"
+                aria-label="Tutup notifikasi ekspor Excel"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          )}
 
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
             <div className="bg-white border border-slate-200 rounded-2xl p-5">

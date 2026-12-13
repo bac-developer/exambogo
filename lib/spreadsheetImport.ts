@@ -1,6 +1,12 @@
 import * as XLSX from 'xlsx';
-import { isSafeImageUrl } from './examUtils';
-import { MCOption, QuestionType } from './types';
+import { formatDurationText, isSafeImageUrl } from './examUtils';
+import {
+  ExamRecord,
+  MCOption,
+  QuestionType,
+  SCHOOL_NAME,
+  SubmissionRecord,
+} from './types';
 
 export interface ParsedStudentRow {
   rowNumber: number;
@@ -534,4 +540,346 @@ export function downloadQuestionTemplate(format: 'xlsx' | 'csv'): void {
     }),
     'template-bank-soal.xlsx'
   );
+}
+
+export interface AnalyticsRecapBucket {
+  label: string;
+  count: number;
+}
+
+export interface AnalyticsRecapExcelParams {
+  exam: ExamRecord | null;
+  exams: ExamRecord[];
+  submissions: SubmissionRecord[];
+  summary: {
+    total: number;
+    avg: number;
+    highest: number;
+    passed: number;
+    passRate: number;
+    cleanProctor: number;
+    buckets: AnalyticsRecapBucket[];
+  };
+  teacherName: string;
+  filterTitle?: string;
+}
+
+function sanitizeExcelFilePart(value: string): string {
+  const cleaned = value
+    .replace(/[^a-zA-Z0-9_\-]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 48);
+  return cleaned || 'Exambogo';
+}
+
+function formatSubmissionTimestamp(value: unknown): string {
+  if (!value) return '-';
+  try {
+    let date: Date | null = null;
+    if (value instanceof Date) {
+      date = value;
+    } else if (
+      typeof value === 'object' &&
+      value !== null &&
+      'toDate' in value &&
+      typeof (value as { toDate?: unknown }).toDate === 'function'
+    ) {
+      date = (value as { toDate: () => Date }).toDate();
+    } else if (
+      typeof value === 'object' &&
+      value !== null &&
+      'seconds' in value &&
+      typeof (value as { seconds?: unknown }).seconds === 'number'
+    ) {
+      date = new Date((value as { seconds: number }).seconds * 1000);
+    } else if (typeof value === 'string' || typeof value === 'number') {
+      date = new Date(value);
+    }
+    if (!date || Number.isNaN(date.getTime())) return '-';
+    return date.toLocaleString('id-ID', {
+      dateStyle: 'medium',
+      timeStyle: 'short',
+    });
+  } catch {
+    return '-';
+  }
+}
+
+export function downloadClassAnalyticsExcel({
+  exam,
+  exams,
+  submissions,
+  summary,
+  teacherName,
+  filterTitle = 'Rekap Analitik Nilai',
+}: AnalyticsRecapExcelParams): string {
+  const examMap = new Map<string, ExamRecord>();
+  for (const item of exams) {
+    examMap.set(item.id, item);
+  }
+  if (exam) {
+    examMap.set(exam.id, exam);
+  }
+
+  const defaultKkm = exam?.passingGrade ?? 75;
+  const count = submissions.length;
+  const lowest = count > 0 ? Math.min(...submissions.map((s) => s.finalScore)) : 0;
+  const needsEssayReviewCount = submissions.filter(
+    (s) => s.gradingStatus === 'needs_essay_review'
+  ).length;
+  const notPassedCount = Math.max(0, summary.total - summary.passed);
+  const printDateStr = new Date().toLocaleString('id-ID', {
+    dateStyle: 'long',
+    timeStyle: 'short',
+  });
+
+  // Sheet 1: Ringkasan Analitik
+  const summaryRows: Array<Array<string | number>> = [
+    ['REKAPITULASI & ANALITIK NILAI UJIAN - EXAMBOGO'],
+    ['Sekolah', SCHOOL_NAME],
+    ['Cakupan / Judul Ujian', exam ? exam.title : filterTitle],
+    ['Mata Pelajaran', exam ? exam.subject : 'Semua Mata Pelajaran'],
+    ['Kelas', exam ? `Kelas ${exam.kelas}` : 'Semua Kelas Terfilter'],
+    ['Kode Sesi', exam ? exam.accessCode : '-'],
+    ['KKM Acuan', defaultKkm],
+    ['Durasi Ujian (Menit)', exam ? exam.durationMinutes : '-'],
+    ['Guru / Pengunduh', teacherName || 'Guru SD BOPKRI'],
+    ['Tanggal Unduh', printDateStr],
+    [],
+    ['RINGKASAN STATISTIK', 'Nilai', 'Keterangan'],
+    ['Total Peserta', summary.total, 'Siswa yang mengumpulkan ujian'],
+    ['Rata-Rata Nilai', summary.avg, 'Skala 0 - 100'],
+    ['Nilai Tertinggi', summary.highest, 'Skor maksimal yang dicapai peserta'],
+    ['Nilai Terendah', lowest, 'Skor minimal yang dicapai peserta'],
+    ['Peserta Tuntas KKM', summary.passed, `Nilai >= KKM (${defaultKkm})`],
+    ['Peserta Belum Tuntas / Remedial', notPassedCount, `Nilai < KKM (${defaultKkm})`],
+    ['Tingkat Ketuntasan KKM', `${summary.passRate}%`, `${summary.passed} dari ${summary.total} siswa`],
+    [
+      'Kejujuran Ujian (0 Peringatan)',
+      summary.cleanProctor,
+      `${summary.cleanProctor} dari ${summary.total} siswa tanpa pelanggaran pengawas`,
+    ],
+    ['Menunggu Koreksi Essay', needsEssayReviewCount, 'Peserta dengan status Perlu Koreksi Essay'],
+    [],
+    ['DISTRIBUSI RENTANG NILAI', 'Jumlah Siswa', 'Persentase'],
+    ...summary.buckets.map((bucket) => {
+      const pct =
+        summary.total > 0 ? Math.round((bucket.count / summary.total) * 100) : 0;
+      return [`Rentang Nilai ${bucket.label}`, bucket.count, `${pct}%`];
+    }),
+  ];
+
+  const summarySheet = XLSX.utils.aoa_to_sheet(summaryRows);
+  summarySheet['!cols'] = [{ wch: 34 }, { wch: 36 }, { wch: 44 }];
+
+  // Sheet 2: Detail Nilai Peserta
+  const sortedSubmissions = submissions
+    .slice()
+    .sort((a, b) => {
+      if (b.finalScore !== a.finalScore) return b.finalScore - a.finalScore;
+      return a.studentName.localeCompare(b.studentName, 'id');
+    });
+
+  const detailHeaders = [
+    'No',
+    'NISN',
+    'Nama Siswa',
+    'Kelas',
+    'Judul Ujian',
+    'Mata Pelajaran',
+    'Skor PG',
+    'Maks PG',
+    'Skor Essay',
+    'Maks Essay',
+    'Nilai Akhir',
+    'KKM',
+    'Status Kelulusan',
+    'Status Koreksi',
+    'Peringatan Pengawas',
+    'Durasi Pengerjaan',
+    'Waktu Pengumpulan',
+  ];
+
+  const detailBody: Array<Array<string | number>> =
+    sortedSubmissions.length > 0
+      ? sortedSubmissions.map((s, idx) => {
+          const itemKkm = examMap.get(s.examId)?.passingGrade ?? defaultKkm;
+          const kelulusanLabel =
+            s.gradingStatus === 'needs_essay_review'
+              ? 'Perlu Koreksi Essay'
+              : s.finalScore >= itemKkm
+                ? 'Tuntas'
+                : 'Remedial';
+          const koreksiLabel =
+            s.gradingStatus === 'needs_essay_review'
+              ? 'Menunggu Koreksi Essay'
+              : s.gradingStatus === 'completed'
+                ? 'Selesai Dikoreksi Guru'
+                : 'Dinilai Otomatis';
+
+          return [
+            idx + 1,
+            String(s.studentNisn || ''),
+            s.studentName || '-',
+            s.studentKelas || '-',
+            s.examTitle || exam?.title || '-',
+            s.subject || exam?.subject || '-',
+            Number(s.mcScore ?? 0),
+            Number(s.mcMaxScore ?? 0),
+            (s.essayMaxScore ?? 0) > 0 ? Number(s.essayScore ?? 0) : '-',
+            (s.essayMaxScore ?? 0) > 0 ? Number(s.essayMaxScore ?? 0) : '-',
+            Number(s.finalScore ?? 0),
+            itemKkm,
+            kelulusanLabel,
+            koreksiLabel,
+            Number(s.warningsCount ?? 0),
+            formatDurationText(s.durationUsedSeconds),
+            formatSubmissionTimestamp(s.submittedAt),
+          ];
+        })
+      : [
+          [
+            '-',
+            '-',
+            'Belum ada data pengumpulan ujian',
+            '-',
+            '-',
+            '-',
+            '-',
+            '-',
+            '-',
+            '-',
+            '-',
+            '-',
+            '-',
+            '-',
+            '-',
+            '-',
+            '-',
+          ],
+        ];
+
+  const detailSheet = XLSX.utils.aoa_to_sheet([detailHeaders, ...detailBody]);
+  if (sortedSubmissions.length > 0) {
+    for (let r = 1; r <= sortedSubmissions.length; r += 1) {
+      const nisnCellRef = XLSX.utils.encode_cell({ r, c: 1 });
+      if (detailSheet[nisnCellRef]) {
+        detailSheet[nisnCellRef].t = 's';
+        detailSheet[nisnCellRef].z = '@';
+      }
+      const kelasCellRef = XLSX.utils.encode_cell({ r, c: 3 });
+      if (detailSheet[kelasCellRef]) {
+        detailSheet[kelasCellRef].t = 's';
+        detailSheet[kelasCellRef].z = '@';
+      }
+    }
+  }
+  detailSheet['!cols'] = [
+    { wch: 6 },
+    { wch: 16 },
+    { wch: 28 },
+    { wch: 10 },
+    { wch: 28 },
+    { wch: 20 },
+    { wch: 10 },
+    { wch: 10 },
+    { wch: 12 },
+    { wch: 12 },
+    { wch: 12 },
+    { wch: 8 },
+    { wch: 20 },
+    { wch: 24 },
+    { wch: 20 },
+    { wch: 18 },
+    { wch: 22 },
+  ];
+
+  // Sheet 3: Rekap per Ujian
+  const targetExams = exam ? [exam] : exams;
+  const examRecapHeaders = [
+    'No',
+    'Kode Sesi',
+    'Judul Ujian',
+    'Mata Pelajaran',
+    'Kelas',
+    'KKM',
+    'Total Peserta',
+    'Rata-Rata Nilai',
+    'Nilai Tertinggi',
+    'Nilai Terendah',
+    'Peserta Tuntas',
+    'Ketuntasan (%)',
+    '0 Peringatan',
+  ];
+
+  const examRecapBody: Array<Array<string | number>> =
+    targetExams.length > 0
+      ? targetExams.map((ex, idx) => {
+          const exSubs = submissions.filter((s) => s.examId === ex.id);
+          const totalEx = exSubs.length;
+          const avgEx =
+            totalEx > 0
+              ? Math.round((exSubs.reduce((acc, s) => acc + s.finalScore, 0) / totalEx) * 10) /
+                10
+              : 0;
+          const maxEx = totalEx > 0 ? Math.max(...exSubs.map((s) => s.finalScore)) : 0;
+          const minEx = totalEx > 0 ? Math.min(...exSubs.map((s) => s.finalScore)) : 0;
+          const passedEx = exSubs.filter((s) => s.finalScore >= ex.passingGrade).length;
+          const passRateEx = totalEx > 0 ? Math.round((passedEx / totalEx) * 100) : 0;
+          const cleanEx = exSubs.filter((s) => s.warningsCount === 0).length;
+
+          return [
+            idx + 1,
+            ex.accessCode || '-',
+            ex.title || '-',
+            ex.subject || '-',
+            ex.kelas || '-',
+            ex.passingGrade,
+            totalEx,
+            avgEx,
+            maxEx,
+            minEx,
+            passedEx,
+            `${passRateEx}%`,
+            cleanEx,
+          ];
+        })
+      : [['-', '-', 'Belum ada data ujian', '-', '-', '-', 0, 0, 0, 0, 0, '0%', 0]];
+
+  const examRecapSheet = XLSX.utils.aoa_to_sheet([examRecapHeaders, ...examRecapBody]);
+  examRecapSheet['!cols'] = [
+    { wch: 6 },
+    { wch: 14 },
+    { wch: 30 },
+    { wch: 20 },
+    { wch: 10 },
+    { wch: 8 },
+    { wch: 14 },
+    { wch: 16 },
+    { wch: 15 },
+    { wch: 15 },
+    { wch: 15 },
+    { wch: 15 },
+    { wch: 14 },
+  ];
+
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, summarySheet, 'Ringkasan Analitik');
+  XLSX.utils.book_append_sheet(wb, detailSheet, 'Detail Nilai Peserta');
+  XLSX.utils.book_append_sheet(wb, examRecapSheet, 'Rekap per Ujian');
+
+  const out = XLSX.write(wb, { bookType: 'xlsx', type: 'array' });
+  const fileSuffix = exam
+    ? `${sanitizeExcelFilePart(exam.accessCode)}_${sanitizeExcelFilePart(exam.kelas)}`
+    : sanitizeExcelFilePart(filterTitle);
+  const fileName = `Analitik_Exambogo_${fileSuffix}.xlsx`;
+
+  triggerBlobDownload(
+    new Blob([out], {
+      type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    }),
+    fileName
+  );
+
+  return fileName;
 }
