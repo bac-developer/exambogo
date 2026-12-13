@@ -729,3 +729,131 @@ export function downloadAllGradesRecapPdf(
   const fileName = `Rekap_Nilai_Exambogo_${sanitizeFilePart(filterTitle)}.pdf`;
   return finalizePdfDownload(doc, fileName, `Rekap Nilai: ${filterTitle}`);
 }
+
+export interface ManualBookPdfSection {
+  number: string;
+  title: string;
+  summary: string;
+  steps: string[];
+  note?: string;
+}
+
+export function downloadTeacherManualPdf(
+  teacherName: string,
+  isAdmin: boolean,
+  sections: ManualBookPdfSection[],
+  crestSrc: string = BOGOTA_LOGO_SRC
+): GeneratedPdfResult {
+  const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+  const crestDataUrl = getCachedCrestDataUrl(crestSrc);
+  const textX = crestDataUrl ? 42 : 14;
+
+  doc.setFillColor(11, 79, 60);
+  doc.rect(0, 0, 210, 34, 'F');
+
+  if (crestDataUrl) {
+    doc.addImage(crestDataUrl, 'PNG', 14, 6, 22, 22);
+  }
+
+  doc.setTextColor(255, 255, 255);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(15);
+  doc.text('MANUAL BOOK PENGGUNAAN EXAMBOGO', textX, 14);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(10);
+  doc.text(
+    toSafePdfText(`${SCHOOL_NAME} | Panduan Resmi Guru & Pengawas Ujian`),
+    textX,
+    21
+  );
+  doc.setFontSize(9);
+  doc.text(
+    toSafePdfText(
+      `Pengguna: ${teacherName} (${isAdmin ? 'Superadmin Sekolah' : 'Guru Terverifikasi'})`
+    ),
+    textX,
+    27
+  );
+
+  let cursorY = 42;
+  const pageHeight = doc.internal.pageSize.getHeight();
+
+  sections.forEach((sec) => {
+    if (cursorY > pageHeight - 48) {
+      doc.addPage();
+      cursorY = 18;
+    }
+
+    doc.setTextColor(15, 23, 42);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(11.5);
+    doc.text(toSafePdfText(`${sec.number}. ${sec.title}`), 14, cursorY);
+    cursorY += 5;
+
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(9);
+    doc.setTextColor(71, 85, 105);
+    const summaryLines = doc.splitTextToSize(toSafePdfText(sec.summary), 182);
+    doc.text(summaryLines, 14, cursorY);
+    cursorY += summaryLines.length * 4.2 + 2;
+
+    const rows = sec.steps.map((step, idx) => [
+      String(idx + 1),
+      toSafePdfText(step),
+    ]);
+
+    if (sec.note) {
+      rows.push(['Catatan', toSafePdfText(sec.note)]);
+    }
+
+    autoTable(doc, {
+      startY: cursorY,
+      head: [['Langkah', 'Penjelasan & Prosedur']],
+      body: rows,
+      showHead: 'firstPage',
+      rowPageBreak: 'avoid',
+      headStyles: {
+        fillColor: [30, 64, 175],
+        textColor: [255, 255, 255],
+        fontSize: 8.5,
+      },
+      styles: {
+        fontSize: 8.5,
+        cellPadding: 2.5,
+        valign: 'top',
+      },
+      columnStyles: {
+        0: { cellWidth: 18, halign: 'center', fontStyle: 'bold' },
+        1: { cellWidth: 164 },
+      },
+    });
+
+    cursorY =
+      ((doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable
+        ?.finalY ?? cursorY + 20) + 8;
+  });
+
+  const totalPages = doc.getNumberOfPages();
+  const printDateStr = new Date().toLocaleDateString('id-ID', { dateStyle: 'long' });
+  for (let p = 1; p <= totalPages; p += 1) {
+    doc.setPage(p);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8);
+    doc.setTextColor(100, 116, 139);
+    doc.text(
+      toSafePdfText(`Manual Book Exambogo | ${SCHOOL_NAME} | ${printDateStr}`),
+      14,
+      pageHeight - 10
+    );
+    doc.text(`Halaman ${p} dari ${totalPages}`, 196, pageHeight - 10, {
+      align: 'right',
+    });
+  }
+
+  return finalizePdfDownload(
+    doc,
+    'Manual_Book_Exambogo_Guru.pdf',
+    'Manual Book Penggunaan Exambogo (Guru & Pengawas)'
+  );
+}
+

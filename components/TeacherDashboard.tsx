@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Activity,
   BarChart3,
+  BookMarked,
   BookOpen,
   CheckCircle2,
   Clock,
@@ -87,8 +88,16 @@ import {
   parseStudentsFile,
 } from '@/lib/spreadsheetImport';
 import { PdfPreviewModal } from './PdfPreviewModal';
+import { TeacherManualBook } from './TeacherManualBook';
 
-type TeacherTab = 'monitor' | 'exams' | 'students' | 'grades' | 'analytics' | 'approvals';
+type TeacherTab =
+  | 'monitor'
+  | 'exams'
+  | 'students'
+  | 'grades'
+  | 'analytics'
+  | 'approvals'
+  | 'manual';
 
 interface TeacherDashboardProps {
   onQuickTestStudent?: (nisn: string, accessCode: string) => void;
@@ -1791,6 +1800,12 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
     });
   }
 
+  tabs.push({
+    id: 'manual',
+    label: 'Manual Book',
+    icon: BookMarked,
+  });
+
   return (
     <section className="max-w-7xl mx-auto px-6 py-8 space-y-6">
       {/* Header Summary + Pilihan Kelas 1.1 – 6.2 */}
@@ -3371,6 +3386,21 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
             </div>
           )}
         </div>
+      )}
+
+      {/* TAB 7: MANUAL BOOK PENGGUNAAN APLIKASI */}
+      {activeTab === 'manual' && (
+        <TeacherManualBook
+          teacherName={teacherProfile?.displayName || user.displayName || 'Guru SD BOPKRI'}
+          userEmail={user.email || ''}
+          isAdmin={isAdmin}
+          onNavigateTab={(tab) => {
+            setActiveTab(tab);
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+          }}
+          onPreviewPdf={(result) => setPdfPreview(result)}
+          onExportError={(message) => setPdfError(message)}
+        />
       )}
 
       {/* Edit Profil Modal (Self & Superadmin All Users) */}
