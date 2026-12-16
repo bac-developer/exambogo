@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   BarChart3,
@@ -15,6 +15,7 @@ import {
   FileText,
   Lock,
   LogIn,
+  MonitorCheck,
   Pencil,
   Plus,
   RefreshCw,
@@ -48,6 +49,8 @@ import { db } from '@/lib/firebase';
 import { useFirebase } from './FirebaseProvider';
 import { handleFirestoreError, OperationType } from '@/lib/firestoreErrors';
 import {
+  ActivityLogCategory,
+  ActivityLogSeverity,
   AnswerKeyRecord,
   CLASS_OPTIONS,
   ExamRecord,
@@ -88,7 +91,9 @@ import {
   parseQuestionsFile,
   parseStudentsFile,
 } from '@/lib/spreadsheetImport';
+import { logAppActivity, upsertUserPresence } from '@/lib/activityLogger';
 import { PdfPreviewModal } from './PdfPreviewModal';
+import { SuperadminMonitoringPanel } from './SuperadminMonitoringPanel';
 import { TeacherManualBook } from './TeacherManualBook';
 
 type TeacherTab =
@@ -98,6 +103,7 @@ type TeacherTab =
   | 'grades'
   | 'analytics'
   | 'approvals'
+  | 'system_monitor'
   | 'manual';
 
 interface TeacherDashboardProps {
@@ -278,6 +284,8 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
   >(null);
   const [deletingItem, setDeletingItem] = useState(false);
 
+  const lastPresencePingRef = useRef<{ at: number; view: string }>({ at: 0, view: '' });
+
   const uid = user?.uid;
   const isVerified = Boolean(user?.emailVerified);
   const isApprovedTeacher = Boolean(
@@ -285,9 +293,110 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
       (isAdmin || teacherProfile.approvalStatus === 'approved')
   );
 
+  const recordTeacherLog = useCallback(
+    (params: {
+      category: ActivityLogCategory;
+      severity?: ActivityLogSeverity;
+      action: string;
+      targetId?: string;
+      targetLabel?: string;
+      details?: string;
+    }) => {
+      if (!user) return;
+      void logAppActivity({
+        category: params.category,
+        severity: params.severity || 'info',
+        action: params.action,
+        actorType: isAdmin ? 'superadmin' : 'teacher',
+        actorId: user.uid,
+        actorName: teacherProfile?.displayName || user.displayName || 'Guru SD BOPKRI',
+        actorEmail: user.email || '',
+        actorKelas: teacherProfile?.kelas || '',
+        targetId: params.targetId || '',
+        targetLabel: params.targetLabel || '',
+        details: params.details || '',
+        teacherId: user.uid,
+      });
+    },
+    [user, isAdmin, teacherProfile]
+  );
+
   useEffect(() => {
     preloadCrestImage(BOGOTA_LOGO_SRC);
   }, []);
+
+  // Presence heartbeat untuk Guru & Superadmin terverifikasi (hemat kuota: tiap 2 menit saat tab aktif)
+  useEffect(() => {
+    if (!authReady || !uid || !isVerified || !isApprovedTeacher) return;
+
+    const tabLabelMap: Record<TeacherTab, string> = {
+      monitor: 'Monitor Pengawas',
+      exams: 'Ujian & Bank Soal',
+      students: 'Daftar NISN Siswa',
+      grades: 'Koreksi & Nilai',
+      analytics: 'Analitik & PDF',
+      approvals: 'Kelola User & Profil',
+      system_monitor: 'Pantau User Online & Log',
+      manual: 'Manual Book',
+    };
+    const currentView = `Dashboard ${isAdmin ? 'Superadmin' : 'Guru'} · ${tabLabelMap[activeTab]}`;
+    const displayName = teacherProfile?.displayName || user?.displayName || 'Guru SD BOPKRI';
+    const userEmail = user?.email || '';
+    const userKelas = teacherProfile?.kelas || '';
+
+    const pushPresence = (force: boolean) => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      const now = Date.now();
+      const elapsed = now - lastPresencePingRef.current.at;
+      const viewChanged = lastPresencePingRef.current.view !== currentView;
+      if (!force && lastPresencePingRef.current.at > 0 && elapsed < 25000 && !viewChanged) {
+        return;
+      }
+      if (!force && viewChanged && elapsed < 12000 && lastPresencePingRef.current.at > 0) {
+        return;
+      }
+      lastPresencePingRef.current = { at: now, view: currentView };
+      void upsertUserPresence({
+        userType: isAdmin ? 'superadmin' : 'teacher',
+        actorId: uid,
+        displayName,
+        email: userEmail,
+        kelas: userKelas,
+        status: 'online',
+        currentView,
+        teacherId: uid,
+      });
+    };
+
+    pushPresence(lastPresencePingRef.current.at === 0);
+
+    const intervalId = window.setInterval(() => {
+      pushPresence(true);
+    }, 120000);
+
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        pushPresence(false);
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+
+    return () => {
+      window.clearInterval(intervalId);
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
+  }, [
+    authReady,
+    uid,
+    isVerified,
+    isApprovedTeacher,
+    isAdmin,
+    activeTab,
+    teacherProfile?.displayName,
+    teacherProfile?.kelas,
+    user?.displayName,
+    user?.email,
+  ]);
 
   // Client-side data fetch (strictly scoped per user UID; getDocs only, zero onSnapshot)
   const fetchDashboardData = useCallback(async () => {
@@ -490,6 +599,13 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
       setSeedMessage(
         `Berhasil memuat data contoh akun Anda (Kelas ${preferredKelas}): Ujian Matematika (${res.accessCode}) & 3 NISN siswa (${res.sampleNisns.join(', ')}).`
       );
+      recordTeacherLog({
+        category: 'system',
+        action: 'Muat Data Contoh Akun',
+        targetId: res.examId,
+        targetLabel: res.accessCode,
+        details: `Memuat data contoh kelas ${preferredKelas} dengan ${res.sampleNisns.length} siswa sampel.`,
+      });
     } finally {
       setSeeding(false);
     }
@@ -534,6 +650,13 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
       setExamQuestions([]);
       setAnswerKeys({});
       setSelectedExamId(examId);
+      recordTeacherLog({
+        category: 'exam',
+        action: 'Buat Sesi Ujian Baru',
+        targetId: examId,
+        targetLabel: `${newExamTitle.trim().slice(0, 80)} (${cleanCode})`,
+        details: `Mapel ${newExamSubject.trim() || 'Umum'} · Kelas ${newExamKelas.trim() || '1.1'} · Durasi ${Math.min(240, Math.max(5, Number(newExamDuration) || 30))} mnt.`,
+      });
       setNewExamTitle('');
       setNewExamSubject('');
       setNewExamCode('');
@@ -557,6 +680,18 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
         updatedAt: serverTimestamp(),
       });
       await batch.commit();
+      recordTeacherLog({
+        category: 'exam',
+        action:
+          nextStatus === 'active'
+            ? 'Aktifkan Sesi Ujian'
+            : nextStatus === 'closed'
+              ? 'Tutup Sesi Ujian'
+              : 'Kembalikan Ujian ke Draft',
+        targetId: exam.id,
+        targetLabel: `${exam.title} (${exam.accessCode})`,
+        details: `Status sesi berubah menjadi "${nextStatus}".`,
+      });
       await fetchDashboardData();
     } catch (error) {
       handleFirestoreError(error, OperationType.UPDATE, `exams/${exam.id}`);
@@ -613,6 +748,14 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
         }
         setDeleteTarget(null);
         setSeedMessage(`Sesi ujian "${exam.title}" beserta bank soalnya berhasil dihapus.`);
+        recordTeacherLog({
+          category: 'exam',
+          severity: 'warning',
+          action: 'Hapus Sesi Ujian & Bank Soal',
+          targetId: exam.id,
+          targetLabel: `${exam.title} (${exam.accessCode})`,
+          details: `Menghapus sesi ujian kelas ${exam.kelas} beserta seluruh soal dan kunci jawaban terkait.`,
+        });
         await fetchDashboardData();
         return;
       }
@@ -628,6 +771,14 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
 
         setDeleteTarget(null);
         setSeedMessage(`Nilai ujian "${sub.studentName}" (${sub.examTitle}) berhasil dihapus.`);
+        recordTeacherLog({
+          category: 'grade',
+          severity: 'warning',
+          action: 'Hapus Nilai Siswa',
+          targetId: sub.submissionId,
+          targetLabel: `${sub.studentName} · ${sub.examTitle}`,
+          details: `Menghapus rekaman nilai siswa NISN ${sub.studentNisn} (skor ${sub.finalScore}).`,
+        });
         await fetchDashboardData();
         return;
       }
@@ -650,6 +801,14 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
 
         setDeleteTarget(null);
         setSeedMessage(`${items.length} data nilai berhasil dihapus.`);
+        recordTeacherLog({
+          category: 'grade',
+          severity: 'critical',
+          action: 'Hapus Massal Database Nilai',
+          targetId: deleteTarget.label,
+          targetLabel: deleteTarget.label,
+          details: `Menghapus ${items.length} baris nilai siswa sekaligus.`,
+        });
         await fetchDashboardData();
       }
     } catch (error) {
@@ -760,6 +919,13 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
         setAnswerKeys((prev) => ({ ...prev, [qId]: qCorrect }));
       }
 
+      recordTeacherLog({
+        category: 'exam',
+        action: 'Tambah Soal Ujian',
+        targetId: selectedExamId,
+        targetLabel: `${targetExam?.title || selectedExamId} · No. ${order}`,
+        details: `Tipe ${qType === 'mc' ? 'Pilihan Ganda' : 'Essay'} · Bobot ${newEmbeddedQuestion.points} poin.`,
+      });
       setQPrompt('');
       setQImageUrl('');
       setQOptA('');
@@ -815,6 +981,14 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
         delete copy[q.id];
         return copy;
       });
+      recordTeacherLog({
+        category: 'exam',
+        severity: 'warning',
+        action: 'Hapus Soal Ujian',
+        targetId: q.examId,
+        targetLabel: `Soal No. ${q.order} (${q.id})`,
+        details: `Menghapus soal dari bank soal ujian; sisa soal sekarang ${nextEmbeddedQuestions.length}.`,
+      });
     } catch (error) {
       setQuestionError('Gagal menghapus soal. Silakan coba lagi.');
       handleFirestoreError(error, OperationType.DELETE, `exams/${q.examId}/questions/${q.id}`);
@@ -865,6 +1039,13 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
         setStuNisn('');
         setStuNama('');
         setStudentSuccess(`Data siswa "${cleanNama}" (${cleanNisn}) berhasil diperbarui.`);
+        recordTeacherLog({
+          category: 'student',
+          action: 'Perbarui Data Siswa',
+          targetId: cleanNisn,
+          targetLabel: `${cleanNama} (${cleanNisn})`,
+          details: `Memperbarui data siswa pada kelas ${cleanKelas}.`,
+        });
         await fetchDashboardData();
         return;
       }
@@ -898,6 +1079,13 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
           updatedAt: serverTimestamp(),
         });
         setStudentSuccess(`Data siswa "${cleanNama}" (${cleanNisn}) berhasil diperbarui.`);
+        recordTeacherLog({
+          category: 'student',
+          action: 'Perbarui Data Siswa',
+          targetId: cleanNisn,
+          targetLabel: `${cleanNama} (${cleanNisn})`,
+          details: `Memperbarui data siswa pada kelas ${cleanKelas}.`,
+        });
       } else {
         await setDoc(doc(db, 'students', cleanNisn), {
           nisn: cleanNisn,
@@ -919,6 +1107,13 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
           },
         ]);
         setStudentSuccess(`Data siswa "${cleanNama}" (${cleanNisn}) berhasil disimpan.`);
+        recordTeacherLog({
+          category: 'student',
+          action: 'Tambah Data Siswa',
+          targetId: cleanNisn,
+          targetLabel: `${cleanNama} (${cleanNisn})`,
+          details: `Menambahkan siswa baru untuk kelas ${cleanKelas}.`,
+        });
       }
 
       setStuNisn('');
@@ -945,6 +1140,13 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
         active: !stu.active,
         updatedAt: serverTimestamp(),
       });
+      recordTeacherLog({
+        category: 'student',
+        action: stu.active ? 'Nonaktifkan Akun Siswa' : 'Aktifkan Akun Siswa',
+        targetId: stu.nisn,
+        targetLabel: `${stu.nama} (${stu.nisn})`,
+        details: `Status keaktifan siswa diubah menjadi ${!stu.active ? 'Aktif' : 'Nonaktif'}.`,
+      });
       await fetchDashboardData();
     } catch (error) {
       handleFirestoreError(error, OperationType.UPDATE, `students/${stu.nisn}`);
@@ -953,7 +1155,16 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
 
   const handleDeleteStudent = async (nisn: string) => {
     try {
+      const targetStu = students.find((s) => s.nisn === nisn);
       await deleteDoc(doc(db, 'students', nisn));
+      recordTeacherLog({
+        category: 'student',
+        severity: 'warning',
+        action: 'Hapus Data Siswa',
+        targetId: nisn,
+        targetLabel: targetStu ? `${targetStu.nama} (${nisn})` : nisn,
+        details: `Menghapus siswa dari daftar NISN kelas ${targetStu?.kelas || '-'}.`,
+      });
       await fetchDashboardData();
     } catch (error) {
       handleFirestoreError(error, OperationType.DELETE, `students/${nisn}`);
@@ -1078,6 +1289,12 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
           conflictErrors.length > 0 ? ` (${conflictErrors.length} baris dilewati)` : ''
         }`,
         rowErrors: conflictErrors.slice(0, 8),
+      });
+      recordTeacherLog({
+        category: 'student',
+        action: 'Impor Massal Data Siswa',
+        targetLabel: file.name,
+        details: `Berhasil mengimpor ${operations.length} siswa (${conflictErrors.length} baris dilewati).`,
       });
     } catch (error) {
       setStudentImportFeedback({
@@ -1204,6 +1421,13 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
         }`,
         rowErrors: parsed.errors.slice(0, 8),
       });
+      recordTeacherLog({
+        category: 'exam',
+        action: 'Impor Massal Soal Ujian',
+        targetId: selectedExamId,
+        targetLabel: `${targetExam?.title || selectedExamId} · ${file.name}`,
+        details: `Berhasil mengimpor ${addedQuestions.length} soal (${parsed.errors.length} baris dilewati).`,
+      });
     } catch (error) {
       setQuestionImportFeedback({
         type: 'error',
@@ -1237,6 +1461,19 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
               ? 'Kunci dibuka oleh Guru'
               : 'Dikunci oleh Guru',
         updatedAt: serverTimestamp(),
+      });
+      recordTeacherLog({
+        category: 'proctor',
+        severity: action === 'lock' ? 'warning' : 'info',
+        action:
+          action === 'lock'
+            ? 'Guru Mengunci Sesi Siswa'
+            : action === 'unlock'
+              ? 'Guru Membuka Kunci Sesi'
+              : 'Guru Mereset Peringatan Siswa',
+        targetId: sess.sessionId,
+        targetLabel: `${sess.studentName} (${sess.studentNisn})`,
+        details: `Ujian "${sess.examTitle}" · aksi pengawas: ${action}.`,
       });
       await fetchDashboardData();
     } catch (error) {
@@ -1296,6 +1533,13 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
         gradingStatus: 'completed',
         updatedAt: serverTimestamp(),
       });
+      recordTeacherLog({
+        category: 'grade',
+        action: 'Koreksi & Terbitkan Nilai Essay',
+        targetId: gradingSubmission.submissionId,
+        targetLabel: `${gradingSubmission.studentName} · ${gradingSubmission.examTitle}`,
+        details: `Nilai Essay ${essayTotal}/${gradingSubmission.essayMaxScore} · Nilai Akhir ${nextFinal}.`,
+      });
       setGradingSubmission(null);
       await fetchDashboardData();
     } catch (error) {
@@ -1321,6 +1565,19 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
         reviewedBy: user.uid,
         updatedAt: serverTimestamp(),
       });
+      recordTeacherLog({
+        category: 'auth',
+        severity: nextStatus === 'rejected' ? 'warning' : 'info',
+        action:
+          nextStatus === 'approved'
+            ? 'Superadmin Setujui Akun Guru'
+            : nextStatus === 'rejected'
+              ? 'Superadmin Tolak Akun Guru'
+              : 'Superadmin Ubah Status Akun Guru',
+        targetId: targetTeacher.uid,
+        targetLabel: `${targetTeacher.displayName} (${targetTeacher.email})`,
+        details: `Status verifikasi akun diubah menjadi "${nextStatus}".`,
+      });
       await fetchDashboardData();
     } catch (error) {
       handleFirestoreError(error, OperationType.UPDATE, `teachers/${targetTeacher.uid}`);
@@ -1336,6 +1593,14 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
     setBusyTeacherUid(targetTeacher.uid);
     try {
       await deleteDoc(doc(db, 'teachers', targetTeacher.uid));
+      recordTeacherLog({
+        category: 'auth',
+        severity: 'critical',
+        action: 'Superadmin Hapus Akun Guru',
+        targetId: targetTeacher.uid,
+        targetLabel: `${targetTeacher.displayName} (${targetTeacher.email})`,
+        details: `Akun guru dihapus permanen oleh Superadmin.`,
+      });
       await fetchDashboardData();
     } catch (error) {
       handleFirestoreError(error, OperationType.DELETE, `teachers/${targetTeacher.uid}`);
@@ -1408,6 +1673,13 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
           ? 'Profil Anda berhasil diperbarui.'
           : `Profil ${cleanName} berhasil diperbarui.`
       );
+      recordTeacherLog({
+        category: 'profile',
+        action: isEditingSelf ? 'Perbarui Profil Sendiri' : 'Superadmin Edit Profil Pengguna',
+        targetId: editingProfileTarget.uid,
+        targetLabel: `${cleanName} (${editingProfileTarget.email})`,
+        details: `Sekolah: ${cleanSchool} · Kelas: ${cleanKelas || '-'}`,
+      });
       await fetchDashboardData();
     } catch (error) {
       if (error instanceof Error && !error.message.startsWith('{')) {
@@ -1449,6 +1721,13 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
         kelas: cleanKelas,
         updatedAt: serverTimestamp(),
       });
+      recordTeacherLog({
+        category: 'student',
+        action: 'Edit Data Siswa',
+        targetId: editingStudent.nisn,
+        targetLabel: `${cleanName} (${editingStudent.nisn})`,
+        details: `Memperbarui nama dan kelas siswa ke ${cleanKelas}.`,
+      });
       setEditingStudent(null);
       setSeedMessage(`Data siswa ${cleanName} berhasil diperbarui.`);
       await fetchDashboardData();
@@ -1484,6 +1763,13 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
       const reviewItems = await resolveQuestionReviewItems(sub.examId, questionList, sub);
       const result = downloadStudentReportPdf(sub, kkm, BOGOTA_LOGO_SRC, reviewItems);
       setPdfPreview(result);
+      recordTeacherLog({
+        category: 'export',
+        action: 'Unduh PDF Rapor Siswa',
+        targetId: sub.submissionId,
+        targetLabel: `${sub.studentName} · ${sub.examTitle}`,
+        details: `Mencetak laporan hasil individual siswa (${sub.studentNisn}).`,
+      });
     } catch (error) {
       console.error('Gagal mengunduh PDF siswa:', error);
       setPdfError('Gagal membuat file PDF rapor siswa. Silakan coba lagi.');
@@ -1517,6 +1803,12 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
         setStuKelas(nextClass);
         setNewExamKelas(nextClass);
       }
+      recordTeacherLog({
+        category: 'profile',
+        action: 'Ubah Kelas Mengajar',
+        targetLabel: nextClass ? `Kelas ${nextClass}` : 'Semua Kelas',
+        details: `Wali kelas diubah menjadi ${nextClass || 'Semua Kelas'}.`,
+      });
       setTeacherKelasSaved(true);
       window.setTimeout(() => setTeacherKelasSaved(false), 2000);
     } finally {
@@ -1633,6 +1925,12 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
         BOGOTA_LOGO_SRC
       );
       setPdfPreview(result);
+      recordTeacherLog({
+        category: 'export',
+        action: 'Unduh Rekap Nilai PDF',
+        targetLabel: filterTitle,
+        details: `Mengekspor rekap nilai PDF sebanyak ${filteredSubmissions.length} siswa.`,
+      });
     } catch (error) {
       console.error('Gagal mengunduh rekap nilai PDF:', error);
       setPdfError('Gagal membuat file PDF rekap nilai. Silakan coba lagi.');
@@ -1660,6 +1958,12 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
         filterTitle,
       });
       setGradeExportNotice(`Rekap nilai Excel (${fileName}) berhasil dibuat dan diunduh.`);
+      recordTeacherLog({
+        category: 'export',
+        action: 'Unduh Rekap Nilai Excel',
+        targetLabel: fileName,
+        details: `Mengekspor rekap nilai Excel (${filterTitle}) sebanyak ${filteredSubmissions.length} siswa.`,
+      });
     } catch (error) {
       console.error('Gagal mengunduh rekap nilai Excel:', error);
       setPdfError('Gagal membuat file Excel rekap nilai. Silakan coba lagi.');
@@ -1676,6 +1980,13 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
           BOGOTA_LOGO_SRC
         );
         setPdfPreview(result);
+        recordTeacherLog({
+          category: 'export',
+          action: 'Unduh Rekap Analitik PDF',
+          targetId: selectedAnalyticsExam.id,
+          targetLabel: selectedAnalyticsExam.title,
+          details: `Mengekspor analitik kelas PDF untuk ${analyticsStats.targetList.length} siswa.`,
+        });
       } else {
         const teacherName = teacherProfile?.displayName || user?.displayName || 'Guru SD BOPKRI';
         const result = downloadAllGradesRecapPdf(
@@ -1686,6 +1997,12 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
           BOGOTA_LOGO_SRC
         );
         setPdfPreview(result);
+        recordTeacherLog({
+          category: 'export',
+          action: 'Unduh Rekap Analitik PDF',
+          targetLabel: 'Rekap Analitik Nilai',
+          details: `Mengekspor analitik PDF sebanyak ${classFilteredSubmissions.length} baris nilai.`,
+        });
       }
     } catch (error) {
       console.error('Gagal mengunduh rekap analitik PDF:', error);
@@ -1713,6 +2030,12 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
         filterTitle,
       });
       setAnalyticsExportNotice(`Rekap analitik Excel (${fileName}) berhasil dibuat dan diunduh.`);
+      recordTeacherLog({
+        category: 'export',
+        action: 'Unduh Rekap Analitik Excel',
+        targetLabel: fileName,
+        details: `Mengekspor analitik Excel (${filterTitle}) sebanyak ${analyticsStats.targetList.length} siswa.`,
+      });
     } catch (error) {
       console.error('Gagal mengunduh rekap analitik Excel:', error);
       setPdfError('Gagal membuat file Excel rekap analitik. Silakan coba lagi.');
@@ -1821,12 +2144,19 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
   ];
 
   if (isAdmin) {
-    tabs.push({
-      id: 'approvals',
-      label: 'Kelola User & Profil',
-      icon: UserCheck,
-      badge: pendingTeachers.length > 0 ? pendingTeachers.length : undefined,
-    });
+    tabs.push(
+      {
+        id: 'approvals',
+        label: 'Kelola User & Profil',
+        icon: UserCheck,
+        badge: pendingTeachers.length > 0 ? pendingTeachers.length : undefined,
+      },
+      {
+        id: 'system_monitor',
+        label: 'User Online & Log',
+        icon: MonitorCheck,
+      }
+    );
   }
 
   tabs.push({
@@ -3438,6 +3768,16 @@ export function TeacherDashboard({ onQuickTestStudent }: TeacherDashboardProps) 
             </div>
           )}
         </div>
+      )}
+
+      {/* TAB KHUSUS SUPERADMIN: PANTAU USER ONLINE & LOG AKTIVITAS LENGKAP */}
+      {activeTab === 'system_monitor' && isAdmin && (
+        <SuperadminMonitoringPanel
+          isAdmin={isAdmin}
+          adminUid={user.uid}
+          adminName={teacherProfile?.displayName || user.displayName || 'Superadmin SD BOPKRI'}
+          adminEmail={user.email || ''}
+        />
       )}
 
       {/* TAB 7: MANUAL BOOK PENGGUNAAN APLIKASI */}

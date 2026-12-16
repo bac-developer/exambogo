@@ -57,6 +57,7 @@ import {
   resolveQuestionReviewItems,
 } from '@/lib/examUtils';
 import { PdfPreviewModal } from './PdfPreviewModal';
+import { logAppActivity, upsertUserPresence } from '@/lib/activityLogger';
 import mascotImg from '@/src/assets/images/mascot_bogo_owl_1796906658120.jpg';
 import crestImg from '@/src/assets/images/badge_bopkri_crest_1796906658807.jpg';
 
@@ -372,6 +373,31 @@ export function StudentExamPortal({
       });
       await batch.commit();
 
+      void upsertUserPresence({
+        userType: 'student',
+        actorId: student.nisn,
+        displayName: student.nama,
+        kelas: student.kelas,
+        status: 'offline',
+        currentView: `Selesai Ujian: ${exam.title}`,
+        examId: exam.id,
+        examTitle: exam.title,
+        teacherId: exam.teacherId,
+      });
+      void logAppActivity({
+        category: 'grade',
+        severity: 'info',
+        action: 'Siswa Mengirim Jawaban Ujian',
+        actorType: 'student',
+        actorId: student.nisn,
+        actorName: student.nama,
+        actorKelas: student.kelas,
+        targetId: sessionId,
+        targetLabel: `${exam.title} (Skor Awal: ${evaluation.finalScore})`,
+        details: `Selesai dalam ${Math.max(1, Math.round(usedSeconds / 60))} mnt · Peringatan: ${warningsRef.current}x · Status: ${evaluation.hasEssay ? 'Perlu Koreksi Essay' : 'Otomatis'}.`,
+        teacherId: exam.teacherId,
+      });
+
       const localSubmission: SubmissionRecord = {
         submissionId: sessionId,
         examId: exam.id,
@@ -432,7 +458,7 @@ export function StudentExamPortal({
 
   // Quota-saving 3-minute autosave to Firestore (180,000 ms) — no 15s polling or onSnapshot
   useEffect(() => {
-    if (stage !== 'exam' || !sessionId) return;
+    if (stage !== 'exam' || !sessionId || !student || !exam) return;
     const interval = window.setInterval(() => {
       if (stageRef.current !== 'exam') return;
       const cleanEssays = buildCleanEssayAnswers(questionsRef.current, essayAnswersRef.current);
@@ -449,9 +475,20 @@ export function StudentExamPortal({
       ).catch((err) => {
         console.warn('Autosave 3 menit dilewati:', err);
       });
+      void upsertUserPresence({
+        userType: 'student',
+        actorId: student.nisn,
+        displayName: student.nama,
+        kelas: student.kelas,
+        status: 'in_exam',
+        currentView: `Mengerjakan (${answeredCountRef.current}/${questionsRef.current.length})`,
+        examId: exam.id,
+        examTitle: exam.title,
+        teacherId: exam.teacherId,
+      });
     }, AUTOSAVE_INTERVAL_MS);
     return () => window.clearInterval(interval);
-  }, [stage, sessionId, buildCleanEssayAnswers]);
+  }, [stage, sessionId, student, exam, buildCleanEssayAnswers]);
 
   // Auto-Proctor (Pengawas Otomatis): keeps local state immediate, only writes Firestore when locked
   // (or batched with 3-min autosave / final submit for non-locking warnings to conserve Spark Plan writes)
@@ -489,6 +526,32 @@ export function StudentExamPortal({
             essayAnswers: cleanEssays,
             updatedAt: serverTimestamp(),
           });
+          if (student) {
+            void upsertUserPresence({
+              userType: 'student',
+              actorId: student.nisn,
+              displayName: student.nama,
+              kelas: student.kelas,
+              status: 'in_exam',
+              currentView: 'Sesi Terkunci Pengawas',
+              examId: exam.id,
+              examTitle: exam.title,
+              teacherId: exam.teacherId,
+            });
+            void logAppActivity({
+              category: 'proctor',
+              severity: 'critical',
+              action: 'Sesi Siswa Terkunci Otomatis',
+              actorType: 'student',
+              actorId: student.nisn,
+              actorName: student.nama,
+              actorKelas: student.kelas,
+              targetId: sessionId,
+              targetLabel: `${exam.title} (${exam.accessCode})`,
+              details: `Pelanggaran ke-${nextCount}/${exam.maxWarnings}: ${reason}`,
+              teacherId: exam.teacherId,
+            });
+          }
         } catch (err) {
           handleFirestoreError(err, OperationType.UPDATE, `exam_sessions/${sessionId}`);
         }
@@ -496,9 +559,24 @@ export function StudentExamPortal({
         setProctorModalMsg(
           `${reason}. Peringatan ke-${nextCount} dari batas maksimal ${exam.maxWarnings} kali.`
         );
+        if (student) {
+          void logAppActivity({
+            category: 'proctor',
+            severity: 'warning',
+            action: 'Peringatan Pengawas Siswa',
+            actorType: 'student',
+            actorId: student.nisn,
+            actorName: student.nama,
+            actorKelas: student.kelas,
+            targetId: sessionId,
+            targetLabel: `${exam.title} (${exam.accessCode})`,
+            details: `Peringatan ke-${nextCount}/${exam.maxWarnings}: ${reason}`,
+            teacherId: exam.teacherId,
+          });
+        }
       }
     },
-    [exam, sessionId, buildCleanEssayAnswers]
+    [exam, sessionId, student, buildCleanEssayAnswers]
   );
 
   useEffect(() => {
@@ -783,6 +861,34 @@ export function StudentExamPortal({
         setRemainingSeconds(initSeconds);
         setStage(nextStage);
 
+        void upsertUserPresence({
+          userType: 'student',
+          actorId: studentData.nisn,
+          displayName: studentData.nama,
+          kelas: studentData.kelas,
+          status: 'in_exam',
+          currentView:
+            nextStage === 'locked'
+              ? 'Sesi Terkunci Pengawas'
+              : `Melanjutkan: ${examData.title}`,
+          examId: examData.id,
+          examTitle: examData.title,
+          teacherId: examData.teacherId,
+        });
+        void logAppActivity({
+          category: 'proctor',
+          severity: nextStage === 'locked' ? 'warning' : 'info',
+          action: 'Siswa Melanjutkan Sesi Ujian',
+          actorType: 'student',
+          actorId: studentData.nisn,
+          actorName: studentData.nama,
+          actorKelas: studentData.kelas,
+          targetId: detSessionId,
+          targetLabel: `${examData.title} (${examData.accessCode})`,
+          details: `Melanjutkan sesi (${loadedQuestions.length} soal, peringatan: ${initWarnings}x).`,
+          teacherId: examData.teacherId,
+        });
+
         persistSessionToLocalStorage({
           stage: nextStage,
           student: studentData,
@@ -822,6 +928,31 @@ export function StudentExamPortal({
           essayAnswers: {},
           startedAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
+        });
+
+        void upsertUserPresence({
+          userType: 'student',
+          actorId: studentData.nisn,
+          displayName: studentData.nama,
+          kelas: studentData.kelas,
+          status: 'in_exam',
+          currentView: `Mengerjakan: ${examData.title}`,
+          examId: examData.id,
+          examTitle: examData.title,
+          teacherId: examData.teacherId,
+        });
+        void logAppActivity({
+          category: 'proctor',
+          severity: 'info',
+          action: 'Siswa Memulai Ujian Baru',
+          actorType: 'student',
+          actorId: studentData.nisn,
+          actorName: studentData.nama,
+          actorKelas: studentData.kelas,
+          targetId: detSessionId,
+          targetLabel: `${examData.title} (${examData.accessCode})`,
+          details: `Siswa masuk ruang ujian (${loadedQuestions.length} soal, durasi ${examData.durationMinutes} mnt).`,
+          teacherId: examData.teacherId,
         });
 
         setStage('exam');

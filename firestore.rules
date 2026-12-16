@@ -129,5 +129,64 @@ service cloud.firestore {
         request.resource.data.gradingStatus in ['auto_graded', 'needs_essay_review', 'completed'] &&
         request.resource.data.diff(resource.data).affectedKeys().hasOnly(['essayScores', 'essayScore', 'finalScore', 'gradingStatus', 'updatedAt']);
     }
+
+    match /user_presence/{presenceId} {
+      allow get: if isAdmin() ||
+        (request.auth != null && request.auth.token.email_verified == true && presenceId == ('teacher_' + request.auth.uid));
+      allow list, delete: if isAdmin();
+      allow create, update: if presenceId.matches('^[a-zA-Z0-9_\\-]+$') &&
+        request.resource.data.keys().hasAll(['presenceId', 'userType', 'actorId', 'displayName', 'email', 'kelas', 'status', 'currentView', 'examId', 'examTitle', 'teacherId', 'updatedAt']) &&
+        request.resource.data.keys().hasOnly(['presenceId', 'userType', 'actorId', 'displayName', 'email', 'kelas', 'status', 'currentView', 'examId', 'examTitle', 'teacherId', 'updatedAt']) &&
+        request.resource.data.presenceId == presenceId &&
+        request.resource.data.displayName is string && request.resource.data.displayName.size() <= 120 &&
+        request.resource.data.email is string && request.resource.data.email.size() <= 200 &&
+        request.resource.data.kelas is string && request.resource.data.kelas.size() <= 20 &&
+        request.resource.data.status in ['online', 'in_exam', 'offline'] &&
+        request.resource.data.currentView is string && request.resource.data.currentView.size() <= 120 &&
+        request.resource.data.examId is string && request.resource.data.examId.size() <= 128 &&
+        request.resource.data.examTitle is string && request.resource.data.examTitle.size() <= 140 &&
+        request.resource.data.teacherId is string && request.resource.data.teacherId.size() <= 128 &&
+        request.resource.data.updatedAt == request.time && (
+          (request.auth != null &&
+            request.auth.token.email_verified == true &&
+            presenceId == ('teacher_' + request.auth.uid) &&
+            request.resource.data.actorId == request.auth.uid &&
+            (request.resource.data.userType == 'teacher' || (request.resource.data.userType == 'superadmin' && isAdmin()))) ||
+          (presenceId == ('student_' + request.resource.data.actorId) &&
+            request.resource.data.userType == 'student' &&
+            request.resource.data.actorId.matches('^[0-9]{8,20}$') &&
+            get(/databases/$(database)/documents/students/$(request.resource.data.actorId)).data.active == true)
+        );
+    }
+
+    match /activity_logs/{logId} {
+      allow read, delete: if isAdmin();
+      allow update: if false;
+      allow create: if logId.matches('^[a-zA-Z0-9_\\-]+$') &&
+        request.resource.data.keys().hasAll(['logId', 'category', 'severity', 'action', 'actorType', 'actorId', 'actorName', 'actorEmail', 'actorKelas', 'targetId', 'targetLabel', 'details', 'teacherId', 'createdAt']) &&
+        request.resource.data.keys().hasOnly(['logId', 'category', 'severity', 'action', 'actorType', 'actorId', 'actorName', 'actorEmail', 'actorKelas', 'targetId', 'targetLabel', 'details', 'teacherId', 'createdAt']) &&
+        request.resource.data.logId == logId &&
+        request.resource.data.category in ['auth', 'profile', 'student', 'exam', 'proctor', 'grade', 'export', 'system'] &&
+        request.resource.data.severity in ['info', 'warning', 'critical'] &&
+        request.resource.data.action is string && request.resource.data.action.size() <= 100 &&
+        request.resource.data.actorName is string && request.resource.data.actorName.size() <= 120 &&
+        request.resource.data.actorEmail is string && request.resource.data.actorEmail.size() <= 200 &&
+        request.resource.data.actorKelas is string && request.resource.data.actorKelas.size() <= 20 &&
+        request.resource.data.targetId is string && request.resource.data.targetId.size() <= 128 &&
+        request.resource.data.targetLabel is string && request.resource.data.targetLabel.size() <= 160 &&
+        request.resource.data.details is string && request.resource.data.details.size() <= 500 &&
+        request.resource.data.teacherId is string && request.resource.data.teacherId.size() <= 128 &&
+        request.resource.data.createdAt == request.time && (
+          (request.auth != null &&
+            request.auth.token.email_verified == true &&
+            request.resource.data.actorId == request.auth.uid &&
+            (request.resource.data.actorType == 'teacher' || (request.resource.data.actorType == 'superadmin' && isAdmin()))) ||
+          (request.resource.data.actorType == 'student' &&
+            request.resource.data.category in ['proctor', 'grade'] &&
+            request.resource.data.actorId.matches('^[0-9]{8,20}$') &&
+            get(/databases/$(database)/documents/students/$(request.resource.data.actorId)).data.active == true)
+        );
+    }
   }
 }
+

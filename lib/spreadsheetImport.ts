@@ -1,11 +1,17 @@
 import * as XLSX from 'xlsx';
+import {
+  classifyPresenceState,
+  formatActivityDateTime,
+} from './activityLogger';
 import { formatDurationText, isSafeImageUrl } from './examUtils';
 import {
+  ActivityLogRecord,
   ExamRecord,
   MCOption,
   QuestionType,
   SCHOOL_NAME,
   SubmissionRecord,
+  UserPresenceRecord,
 } from './types';
 
 export interface ParsedStudentRow {
@@ -1080,4 +1086,145 @@ export function downloadAllGradesRecapExcel({
 
   return fileName;
 }
+
+export function downloadActivityLogsExcel(
+  logs: ActivityLogRecord[],
+  presenceList: UserPresenceRecord[],
+  exporterName: string
+): string {
+  const nowMs = Date.now();
+  const logHeaders = [
+    'No',
+    'Waktu',
+    'Kategori',
+    'Tingkat',
+    'Aktivitas',
+    'Peran Pelaku',
+    'Nama Pelaku',
+    'Email / ID',
+    'Kelas',
+    'Target',
+    'Rincian',
+  ];
+
+  const logRows: Array<Array<string | number>> =
+    logs.length > 0
+      ? logs.map((item, idx) => [
+          idx + 1,
+          formatActivityDateTime(item.createdAt),
+          item.category,
+          item.severity,
+          item.action,
+          item.actorType === 'superadmin'
+            ? 'Superadmin'
+            : item.actorType === 'teacher'
+              ? 'Guru'
+              : 'Siswa',
+          item.actorName,
+          item.actorEmail || item.actorId,
+          item.actorKelas || '-',
+          item.targetLabel || item.targetId || '-',
+          item.details || '-',
+        ])
+      : [['-', '-', '-', '-', 'Belum ada catatan log aktivitas', '-', '-', '-', '-', '-', '-']];
+
+  const logSheet = XLSX.utils.aoa_to_sheet([logHeaders, ...logRows]);
+  logSheet['!cols'] = [
+    { wch: 6 },
+    { wch: 22 },
+    { wch: 12 },
+    { wch: 10 },
+    { wch: 28 },
+    { wch: 14 },
+    { wch: 26 },
+    { wch: 28 },
+    { wch: 10 },
+    { wch: 28 },
+    { wch: 48 },
+  ];
+
+  const presenceHeaders = [
+    'No',
+    'Nama Pengguna',
+    'Peran',
+    'Email / NISN',
+    'Kelas',
+    'Status Terkini',
+    'Lokasi / Aktivitas Layar',
+    'Ujian Terkait',
+    'Terakhir Aktif',
+  ];
+
+  const presenceRows: Array<Array<string | number>> =
+    presenceList.length > 0
+      ? presenceList.map((p, idx) => {
+          const state = classifyPresenceState(p, nowMs);
+          const statusLabel =
+            state === 'in_exam'
+              ? 'Sedang Ujian'
+              : state === 'online'
+                ? 'Online'
+                : state === 'idle'
+                  ? 'Idle'
+                  : 'Offline';
+          return [
+            idx + 1,
+            p.displayName,
+            p.userType === 'superadmin'
+              ? 'Superadmin'
+              : p.userType === 'teacher'
+                ? 'Guru'
+                : 'Siswa',
+            p.email || p.actorId,
+            p.kelas || '-',
+            statusLabel,
+            p.currentView,
+            p.examTitle || '-',
+            formatActivityDateTime(p.updatedAt),
+          ];
+        })
+      : [['-', 'Belum ada data kehadiran pengguna', '-', '-', '-', '-', '-', '-', '-']];
+
+  const presenceSheet = XLSX.utils.aoa_to_sheet([presenceHeaders, ...presenceRows]);
+  presenceSheet['!cols'] = [
+    { wch: 6 },
+    { wch: 26 },
+    { wch: 14 },
+    { wch: 28 },
+    { wch: 10 },
+    { wch: 16 },
+    { wch: 34 },
+    { wch: 28 },
+    { wch: 22 },
+  ];
+
+  const infoSheet = XLSX.utils.aoa_to_sheet([
+    ['LOG AKTIVITAS & STATUS USER ONLINE - EXAMBOGO'],
+    ['Sekolah', SCHOOL_NAME],
+    ['Diunduh oleh Superadmin', exporterName || 'Superadmin'],
+    ['Tanggal Ekspor', new Date().toLocaleString('id-ID', { dateStyle: 'long', timeStyle: 'short' })],
+    ['Jumlah Log Diekspor', logs.length],
+    ['Jumlah Data Kehadiran', presenceList.length],
+  ]);
+  infoSheet['!cols'] = [{ wch: 30 }, { wch: 42 }];
+
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, logSheet, 'Log Aktivitas Lengkap');
+  XLSX.utils.book_append_sheet(wb, presenceSheet, 'Status User Online');
+  XLSX.utils.book_append_sheet(wb, infoSheet, 'Info Ekspor');
+
+  const out = XLSX.write(wb, { bookType: 'xlsx', type: 'array' });
+  const stamp = new Date().toISOString().slice(0, 10);
+  const fileName = `Log_Aktivitas_Exambogo_${stamp}.xlsx`;
+
+  triggerBlobDownload(
+    new Blob([out], {
+      type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    }),
+    fileName
+  );
+
+  return fileName;
+}
+
 

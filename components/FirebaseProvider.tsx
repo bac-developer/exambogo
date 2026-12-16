@@ -25,6 +25,7 @@ import {
   TeacherProfile,
 } from '@/lib/types';
 import { handleFirestoreError, OperationType } from '@/lib/firestoreErrors';
+import { logAppActivity, upsertUserPresence } from '@/lib/activityLogger';
 
 export type SignInOutcome =
   | 'approved'
@@ -140,6 +141,20 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
         }
 
         if (!isAdminAccount) {
+          await logAppActivity({
+            category: 'auth',
+            severity: 'info',
+            action: 'Pendaftaran Akun Google Baru',
+            actorType: 'teacher',
+            actorId: uid,
+            actorName: displayName,
+            actorEmail: email,
+            actorKelas: chosenKelas,
+            targetId: uid,
+            targetLabel: email,
+            details: 'Akun Google baru mendaftar dan menunggu verifikasi Superadmin.',
+            teacherId: uid,
+          });
           syncedUidRef.current = null;
           setIsAdminState(false);
           setTeacherProfile(null);
@@ -155,6 +170,31 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
           });
           return 'pending';
         }
+
+        void upsertUserPresence({
+          userType: 'superadmin',
+          actorId: uid,
+          displayName,
+          email,
+          kelas: chosenKelas,
+          status: 'online',
+          currentView: 'Portal Guru (Superadmin)',
+          teacherId: uid,
+        });
+        void logAppActivity({
+          category: 'auth',
+          severity: 'info',
+          action: 'Login Superadmin',
+          actorType: 'superadmin',
+          actorId: uid,
+          actorName: displayName,
+          actorEmail: email,
+          actorKelas: chosenKelas,
+          targetId: uid,
+          targetLabel: email,
+          details: 'Superadmin masuk ke aplikasi melalui Google Sign-In.',
+          teacherId: uid,
+        });
 
         syncedUidRef.current = uid;
         setIsAdminState(true);
@@ -200,6 +240,27 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
             handleFirestoreError(error, OperationType.UPDATE, teacherPath);
           }
         }
+
+        await logAppActivity({
+          category: 'auth',
+          severity: effectiveStatus === 'rejected' ? 'warning' : 'info',
+          action:
+            effectiveStatus === 'rejected'
+              ? 'Login Ditolak Admin'
+              : 'Login Menunggu Verifikasi',
+          actorType: 'teacher',
+          actorId: uid,
+          actorName: resolvedDisplayName,
+          actorEmail: email,
+          actorKelas: resolvedKelas,
+          targetId: uid,
+          targetLabel: email,
+          details:
+            effectiveStatus === 'rejected'
+              ? 'Percobaan login dengan akun guru berstatus ditolak.'
+              : 'Percobaan login akun guru yang belum diverifikasi admin.',
+          teacherId: uid,
+        });
 
         syncedUidRef.current = null;
         setIsAdminState(false);
@@ -253,6 +314,31 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
       } catch (error) {
         handleFirestoreError(error, OperationType.UPDATE, teacherPath);
       }
+
+      void upsertUserPresence({
+        userType: isAdminAccount ? 'superadmin' : 'teacher',
+        actorId: uid,
+        displayName: resolvedDisplayName,
+        email,
+        kelas: resolvedKelas,
+        status: 'online',
+        currentView: isAdminAccount ? 'Portal Superadmin' : 'Portal Guru',
+        teacherId: uid,
+      });
+      void logAppActivity({
+        category: 'auth',
+        severity: 'info',
+        action: isAdminAccount ? 'Login Superadmin' : 'Login Guru Terverifikasi',
+        actorType: isAdminAccount ? 'superadmin' : 'teacher',
+        actorId: uid,
+        actorName: resolvedDisplayName,
+        actorEmail: email,
+        actorKelas: resolvedKelas,
+        targetId: uid,
+        targetLabel: email,
+        details: 'Sesi Google terverifikasi aktif di aplikasi.',
+        teacherId: uid,
+      });
 
       syncedUidRef.current = uid;
       setIsAdminState(isAdminAccount);
@@ -434,12 +520,44 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
   );
 
   const signOutTeacher = useCallback(async () => {
+    const activeUser = auth.currentUser;
+    if (activeUser && activeUser.emailVerified) {
+      const activeType = isAdminState ? 'superadmin' : 'teacher';
+      const activeName =
+        teacherProfile?.displayName || activeUser.displayName || activeUser.email || 'Guru';
+      await Promise.allSettled([
+        upsertUserPresence({
+          userType: activeType,
+          actorId: activeUser.uid,
+          displayName: activeName,
+          email: activeUser.email || '',
+          kelas: teacherProfile?.kelas || '',
+          status: 'offline',
+          currentView: 'Keluar Sistem',
+          teacherId: activeUser.uid,
+        }),
+        logAppActivity({
+          category: 'auth',
+          severity: 'info',
+          action: 'Logout Akun Guru',
+          actorType: activeType,
+          actorId: activeUser.uid,
+          actorName: activeName,
+          actorEmail: activeUser.email || '',
+          actorKelas: teacherProfile?.kelas || '',
+          targetId: activeUser.uid,
+          targetLabel: activeUser.email || '',
+          details: 'Pengguna keluar dari sesi portal guru.',
+          teacherId: activeUser.uid,
+        }),
+      ]);
+    }
     syncedUidRef.current = null;
     await signOut(auth);
     setUser(null);
     setTeacherProfile(null);
     setIsAdminState(false);
-  }, []);
+  }, [isAdminState, teacherProfile]);
 
   const clearAuthError = useCallback(() => {
     setAuthError(null);

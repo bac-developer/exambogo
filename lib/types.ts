@@ -113,6 +113,53 @@ export interface SubmissionRecord {
   updatedAt?: unknown;
 }
 
+export type PresenceUserType = 'superadmin' | 'teacher' | 'student';
+export type PresenceStatus = 'online' | 'in_exam' | 'offline';
+
+export interface UserPresenceRecord {
+  presenceId: string;
+  userType: PresenceUserType;
+  actorId: string;
+  displayName: string;
+  email: string;
+  kelas: string;
+  status: PresenceStatus;
+  currentView: string;
+  examId: string;
+  examTitle: string;
+  teacherId: string;
+  updatedAt?: unknown;
+}
+
+export type ActivityLogCategory =
+  | 'auth'
+  | 'profile'
+  | 'student'
+  | 'exam'
+  | 'proctor'
+  | 'grade'
+  | 'export'
+  | 'system';
+
+export type ActivityLogSeverity = 'info' | 'warning' | 'critical';
+
+export interface ActivityLogRecord {
+  logId: string;
+  category: ActivityLogCategory;
+  severity: ActivityLogSeverity;
+  action: string;
+  actorType: PresenceUserType;
+  actorId: string;
+  actorName: string;
+  actorEmail: string;
+  actorKelas: string;
+  targetId: string;
+  targetLabel: string;
+  details: string;
+  teacherId: string;
+  createdAt?: unknown;
+}
+
 export const SCHOOL_NAME = 'SD BOPKRI Gondolayu';
 export const ADMIN_EMAIL = 'sdbopkri.gondolayu@gmail.com';
 export const SUPER_ADMIN_EMAILS: readonly string[] = [

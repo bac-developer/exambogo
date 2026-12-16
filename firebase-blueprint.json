@@ -166,6 +166,48 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["submissionId", "examId", "examTitle", "subject", "studentNisn", "studentName", "studentKelas", "teacherId", "mcAnswers", "essayAnswers", "essayScores", "mcScore", "mcMaxScore", "essayScore", "essayMaxScore", "finalScore", "gradingStatus", "warningsCount", "violationEvents", "durationUsedSeconds", "submittedAt", "updatedAt"]
+    },
+    "UserPresence": {
+      "title": "UserPresence",
+      "description": "Online presence heartbeat for verified teachers, superadmins, and active exam students.",
+      "type": "object",
+      "properties": {
+        "presenceId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userType": { "type": "string", "enum": ["superadmin", "teacher", "student"] },
+        "actorId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "email": { "type": "string", "maxLength": 200 },
+        "kelas": { "type": "string", "maxLength": 20 },
+        "status": { "type": "string", "enum": ["online", "in_exam", "offline"] },
+        "currentView": { "type": "string", "maxLength": 120 },
+        "examId": { "type": "string", "maxLength": 128 },
+        "examTitle": { "type": "string", "maxLength": 140 },
+        "teacherId": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["presenceId", "userType", "actorId", "displayName", "email", "kelas", "status", "currentView", "examId", "examTitle", "teacherId", "updatedAt"]
+    },
+    "ActivityLog": {
+      "title": "ActivityLog",
+      "description": "Immutable application audit and activity log readable strictly by Superadmins.",
+      "type": "object",
+      "properties": {
+        "logId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "category": { "type": "string", "enum": ["auth", "profile", "student", "exam", "proctor", "grade", "export", "system"] },
+        "severity": { "type": "string", "enum": ["info", "warning", "critical"] },
+        "action": { "type": "string", "maxLength": 100 },
+        "actorType": { "type": "string", "enum": ["superadmin", "teacher", "student"] },
+        "actorId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorName": { "type": "string", "maxLength": 120 },
+        "actorEmail": { "type": "string", "maxLength": 200 },
+        "actorKelas": { "type": "string", "maxLength": 20 },
+        "targetId": { "type": "string", "maxLength": 128 },
+        "targetLabel": { "type": "string", "maxLength": 160 },
+        "details": { "type": "string", "maxLength": 500 },
+        "teacherId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["logId", "category", "severity", "action", "actorType", "actorId", "actorName", "actorEmail", "actorKelas", "targetId", "targetLabel", "details", "teacherId", "createdAt"]
     }
   },
   "firestore": {
@@ -204,6 +246,14 @@
     "/submissions/{submissionId}": {
       "schema": { "$ref": "#/entities/Submission" },
       "description": "Completed exam submissions and grades."
+    },
+    "/user_presence/{presenceId}": {
+      "schema": { "$ref": "#/entities/UserPresence" },
+      "description": "Online presence status for teachers, superadmins, and students (listed strictly by Superadmins)."
+    },
+    "/activity_logs/{logId}": {
+      "schema": { "$ref": "#/entities/ActivityLog" },
+      "description": "Complete audit and activity log (readable strictly by Superadmins)."
     }
   }
 }

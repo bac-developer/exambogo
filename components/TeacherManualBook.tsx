@@ -29,7 +29,8 @@ export type ManualTargetTab =
   | 'students'
   | 'grades'
   | 'analytics'
-  | 'approvals';
+  | 'approvals'
+  | 'system_monitor';
 
 interface TeacherManualBookProps {
   teacherName: string;
@@ -337,6 +338,11 @@ const CHAPTERS: ManualChapter[] = [
         title: 'Siapkan Data Contoh Akun Ini & Uji Coba Ruang Siswa',
         detail:
           'Di header atas dashboard Superadmin tersedia tombol Siapkan Data Contoh Akun Ini (untuk mengisi contoh siswa, ujian, soal PG & Essay ke akun Anda sebagai simulasi/pelatihan) serta tombol Uji Coba Ruang Siswa untuk langsung membuka Portal Siswa dengan NISN dan Kode Sesi terisi otomatis.',
+      },
+      {
+        title: 'Pantau User Online & Log Aktivitas Lengkap',
+        detail:
+          'Tab User Online & Log hanya dapat dilihat oleh Superadmin. Di sini Superadmin dapat memantau guru, superadmin, dan siswa yang sedang online/mengerjakan ujian secara real-time, meninjau seluruh riwayat aktivitas sistem (login, pengelolaan siswa/soal, pengawas, koreksi nilai, hingga ekspor), serta mengunduh laporan log ke Excel.',
       },
     ],
   },
